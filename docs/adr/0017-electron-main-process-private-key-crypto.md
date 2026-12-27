@@ -8,7 +8,7 @@
 The Electron desktop build persists private keys with OS-backed `safeStorage` ([ADR 0016](./0016-electron-safe-storage-private-key-persistence.md)) and performs all private-key cryptography in the **renderer** using Web Crypto:
 
 1. Main decrypts the stored JWK and returns **plaintext JWK text** over IPC (`private-key:safe-storage:load`).
-2. Renderer imports the JWK into **non-extractable** `CryptoKey` objects ([ADR 0002](./0002-in-memory-non-extractable-private-key-cache.md)).
+2. Renderer imports the key material for crypto — **raw ML-DSA / ML-KEM bytes in JS memory** ([ADR 0024](./0024-post-quantum-only-protocol.md), [ADR 0025](./0025-single-multi-key-private-key-file.md)); Web Crypto has no non-extractable key type for PQ algorithms.
 3. Application code calls `crypto.subtle.sign`, `deriveBits`, and related APIs via `UploadedPrivateKeyMaterial` and `@encrypt/core`.
 
 Main already owns privileged I/O ([ADR 0004](./0004-main-process-owns-external-file-reads.md)), but **crypto stays in the lower-trust renderer**. A proposed hardening direction is to move private-key handling entirely to the **main process**: load from `safeStorage` in main, keep the secret in Node, and expose only **operation-level IPC** (sign, derive, decrypt) — never raw JWK to the renderer.
@@ -19,7 +19,7 @@ This would reduce IPC that carries plaintext private key material and keep key b
 
 **Postpone** moving Electron private-key crypto to the main process. Implement lighter hardening first; revisit when a future threat model or platform requirement (e.g. TPM/HSM) justifies the refactor cost.
 
-Current architecture remains: renderer Web Crypto with non-extractable `CryptoKey`s, `safeStorage` as persistence, optional in-memory session cache on desktop.
+Current architecture remains: renderer-side key handling with raw ML-DSA / ML-KEM bytes in JS memory ([ADR 0024](./0024-post-quantum-only-protocol.md)), `safeStorage` as persistence, optional in-memory session cache on desktop.
 
 ## Potential security improvements (why it was considered)
 
@@ -45,7 +45,7 @@ These are **real but incremental** gains relative to non-extractable renderer ke
 ## Cons
 
 - **Huge refactor** — private-key paths span `packages/core`, `apps/encrypt/web` (encrypt/decrypt hooks, tray, deep links, one-to-one, manifests, comments), and `apps/feed-lab/web`; Electron and web builds diverge or need dual implementations.
-- **Modest gain vs renderer XSS** — if IPC exposes generic sign/derive/decrypt, a compromised renderer has similar operational power to today’s non-extractable `CryptoKey`s (`exportKey` is already blocked).
+- **Modest gain vs renderer XSS** — if IPC exposes generic sign/derive/decrypt, a compromised renderer has similar operational power to the raw key bytes already resident in its memory (PQ keys are raw bytes in JS memory — see [Changes](#changes)).
 - **Plaintext still crosses IPC** for many flows unless main owns full encrypt/decrypt pipelines (ciphertext in, plaintext out).
 - **Main becomes high-value target** — bugs in IPC handlers are as critical as renderer key leaks; main joins the TCB for every crypto operation.
 - **Latency and complexity** — every private-key op pays IPC + Node `crypto`; batch decrypt and tray paths need careful design.
@@ -81,6 +81,12 @@ These are **real but incremental** gains relative to non-extractable renderer ke
 
 - Plaintext JWK IPC and renderer-hosted `CryptoKey`s remain until a lighter or full hardening path is implemented.
 - Revisit trigger is manual — no automatic migration when session-locked keychain ships.
+
+## Changes
+
+### 2026-12-18 — Post-quantum migration ([0024](./0024-post-quantum-only-protocol.md))
+
+The postponement stands, but its premise has changed: under 0024, private keys are **raw bytes in JS memory** — there is no non-extractable `CryptoKey` for ML-DSA / ML-KEM. The baseline this ADR describes ("renderer Web Crypto with non-extractable `CryptoKey`s") no longer exists: renderer-resident key material is readable by anything that can read JS memory, and the `exportKey()`-blocking property it partially relied on is gone. Re-evaluate the isolation trade-offs above — especially "key material not in renderer memory" and the "modest gain vs renderer XSS" assessment — before revisiting this idea.
 
 ## References
 

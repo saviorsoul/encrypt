@@ -120,14 +120,14 @@ Chromium may prompt once to allow the external protocol; that is expected browse
 
 ### 2026-07-24 — Deep-link confirmation gate
 
-| Topic              | Before                                   | After                                                                                   |
+| Topic              | As accepted                              | Current                                                                                 |
 | ------------------ | ---------------------------------------- | --------------------------------------------------------------------------------------- |
 | Deep-link dispatch | Main ran copy/encrypt/import immediately | Main sends `deep-link:action-request`; renderer shows **External request** dialog first |
 | Copy public key    | Main wrote clipboard directly            | Renderer copies after user confirms                                                     |
 
 ### 2026-07-24 — Remove `to=` from encrypt deep links
 
-| Topic                            | Before                                      | After                                       |
+| Topic                            | As accepted                                 | Current                                     |
 | -------------------------------- | ------------------------------------------- | ------------------------------------------- |
 | `encrypt://encrypt` query params | `text` and optional `to`                    | `text` only; `to=` rejected                 |
 | Extension default recipient      | Options + `encrypt://encrypt?to=…` shortcut | Removed; recipient always chosen in Encrypt |

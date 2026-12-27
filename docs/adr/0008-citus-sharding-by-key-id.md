@@ -11,7 +11,7 @@ Manifest shards are the ACL layer (ADR 0003): one row per `(parent_message_id, r
 
 We chose **Citus** on PostgreSQL so we can scale horizontally without abandoning Prisma, migrations, or SQL semantics. After Prisma migrations, `apps/api/prisma/citus/distribute.sql` declares which tables are **reference** (replicated to all workers) and which are **hash-distributed** (partitioned by a distribution column).
 
-Identity in the API is the EC P-256 `keyId` thumbprint (ADR 0007). Distribution keys should align with how callers authenticate and which rows they are allowed to read.
+Identity in the API is the SHA-256 thumbprint of the ML-DSA-65 public key ([ADR 0024](./0024-post-quantum-only-protocol.md)). Distribution keys should align with how callers authenticate and which rows they are allowed to read.
 
 ## Decision
 
@@ -108,7 +108,15 @@ PERFORM create_distributed_table(
 
 ### 2026-08-20 — `friend_invitations` is a reference table
 
-`friend_invitations` was added after this ADR. It is registered with `create_reference_table` in `distribute.sql` (same as `friendship_requests`). Leaving it undistributed would keep it coordinator-local.
+| Topic | As accepted | Current |
+| ----- | ----------- | ------- |
+| `friend_invitations` placement | Not covered by this ADR (table added later) | Reference table (`create_reference_table` in `distribute.sql`, same as `friendship_requests`) — leaving it undistributed would keep it coordinator-local |
+
+### 2026-12-18 — Post-quantum migration ([0024](./0024-post-quantum-only-protocol.md))
+
+| Topic | As accepted | Current |
+| ----- | ----------- | ------- |
+| `keyId` derivation | EC P-256 thumbprint (ADR 0007) | SHA-256 thumbprint of the ML-DSA-65 public key (0024) |
 
 ## References
 

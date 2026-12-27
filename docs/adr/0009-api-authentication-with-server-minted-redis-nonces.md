@@ -10,7 +10,7 @@
 
 That model leaves a **long-horizon pre-signing** gap: a malicious signing oracle (XSS, tampered client — not a cross-origin page; see [ADR 0002](./0002-in-memory-non-extractable-private-key-cache.md)) can put an arbitrary future `timeSlot` in the signable and replay the captured headers when the server clock reaches that window.
 
-The fix is a **server-unpredictable value at signing time**. We adopt signable **v2** with server-minted **nonces** in **Redis** (not Citus — ephemeral churn fits TTL + atomic consume, not distributed Postgres).
+The fix is a **server-unpredictable value at signing time**. We adopt signable **v3** with server-minted **nonces** in **Redis** (not Citus — ephemeral churn fits TTL + atomic consume, not distributed Postgres).
 
 ### Approaches considered and rejected
 
@@ -24,9 +24,9 @@ The fix is a **server-unpredictable value at signing time**. We adopt signable *
 
 ## Decision
 
-### Signable v2
+### Signable
 
-Bump `AUTH_SIGNABLE_VERSION` to **2**. Keep **`timeSlot`** (±1 clock skew) and add server-minted **`nonce`**:
+`AUTH_SIGNABLE_VERSION` is **3**: keep **`timeSlot`** (±1 clock skew) and the server-minted **`nonce`**; proofs use ML-DSA-65 ([ADR 0024](./0024-post-quantum-only-protocol.md)):
 
 | Verbs       | Signable fields                                              |
 | ----------- | ------------------------------------------------------------ |
@@ -34,18 +34,18 @@ Bump `AUTH_SIGNABLE_VERSION` to **2**. Keep **`timeSlot`** (±1 clock skew) and 
 | POST/DELETE | above + `bodyHash`                                           |
 
 **Request headers:** `X-Key-Id`, `X-Public-Key`, `X-Time-Slot`, `X-Nonce`, `X-Signature`  
-**Response header:** `X-Next-Nonce` — replacement nonce minted after successful authentication
+**Response headers:** `X-Next-Nonce` — replacement nonce minted after successful authentication; `X-Next-Nonce-Expires-At` — its Unix-ms expiry ([ADR 0011](./0011-auth-nonce-expires-at-on-rotation.md))
 
 ### Nonce wire format
 
 - **12 random bytes**, standard **base64** (same style as manifest IVs), via `generateAuthNonce()` in `@encrypt/core/crypto/authProof`
 - `parseAuthNonceHeader` rejects non-base64 and wrong lengths (legacy UUID strings are invalid)
-- TTL: `AUTH_NONCE_TTL_SECONDS` = **1 hour** (server Redis `EX` and client cache expiry). See [Changes](#changes).
+- TTL: `AUTH_NONCE_TTL_SECONDS` = **15 minutes** (server Redis `EX 900` and client cache expiry), reduced from 1 hour by [ADR 0010](./0010-challenge-reuses-pending-auth-nonce.md).
 
 ### Challenge + rotation
 
-1. **Bootstrap:** `POST /api/auth/challenge` with `{ keyId }` (public route) → `{ nonce }` in body. Used when the client has no pending nonce.
-2. **Authenticated request:** client signs with pending nonce; server verifies ECDSA + `timeSlot`, atomically consumes nonce from Redis, mints next nonce, sets **`X-Next-Nonce`** before running the handler.
+1. **Bootstrap:** `POST /api/auth/challenge` with `{ keyId }` (public route) → `{ nonce, expiresAt }` in body (`expiresAt` = server Unix ms, [ADR 0010](./0010-challenge-reuses-pending-auth-nonce.md)); a repeat call reuses the pending nonce when valid. Used when the client has no pending nonce.
+2. **Authenticated request:** client signs with pending nonce; server verifies the ML-DSA-65 signature + `timeSlot`, atomically consumes and rotates the nonce from Redis (one Lua `EVAL`, [ADR 0021](./0021-auth-nonce-consume-and-rotate-with-redis-pipeline.md)), and sets **`X-Next-Nonce`** + **`X-Next-Nonce-Expires-At`** before running the handler.
 3. **Steady state:** client caches `X-Next-Nonce` from the prior response — **one round-trip per API call** after bootstrap.
 
 ### Redis
@@ -53,7 +53,7 @@ Bump `AUTH_SIGNABLE_VERSION` to **2**. Keep **`timeSlot`** (±1 clock skew) and 
 - Key: **`auth:nonce:{keyId}`** (one pending nonce per identity)
 - Value: nonce string (base64)
 - Mint: `SET … EX 900` — **replaces** any previous unconsumed nonce for that `keyId`
-- Consume: Lua **compare-and-delete** (`GET` equals presented nonce → `DEL`); wrong or replayed nonce returns false
+- Rotate: single Lua **`consumeAndRotate`** — on match, compare-and-delete then `SET` the next nonce in the same `EVAL` ([ADR 0021](./0021-auth-nonce-consume-and-rotate-with-redis-pipeline.md)); wrong or replayed nonce returns false
 - **TTL reclaims stale entries**; single-use is enforced at consume time; `timeSlot` still bounds when the signature is valid at request time
 
 Nonces are not in Citus ([ADR 0008](./0008-citus-sharding-by-key-id.md)).
@@ -69,11 +69,11 @@ Nonces are not in Citus ([ADR 0008](./0008-citus-sharding-by-key-id.md)).
 
 ### Middleware
 
-- `authenticate` — verify v2 proof, consume nonce, rotate via `X-Next-Nonce`
+- `authenticate` — verify v3 proof, consume-and-rotate nonce, expose `X-Next-Nonce` / `X-Next-Nonce-Expires-At`
 - `POST /api/auth/challenge` — exempt from `authenticate` (alongside `GET /health`)
 - CORS exposes `X-Next-Nonce` when the browser calls the API cross-origin; feed-lab dev defaults to the Vite proxy (same origin) so response headers are readable
 
-Payload `senderSignature` and the encryption model are unchanged from ADR 0007.
+Payload `senderSignature` is ML-DSA-65 ([ADR 0024](./0024-post-quantum-only-protocol.md)); the encryption model is unchanged by this ADR.
 
 ## Consequences
 
@@ -117,6 +117,14 @@ Payload `senderSignature` and the encryption model are unchanged from ADR 0007.
 | ----- | ------------------------ | ------- |
 | Post-auth rotation | `consume` then `mint` (3 Redis RTTs) | `consumeAndRotate` — one atomic Lua `EVAL` per request |
 | `expiresAtMs` on rotation | `PTTL` after `SET` | Derived from known `EX` at rotation time (no `PTTL`) |
+
+### 2026-12-18 — Post-quantum migration ([0024](./0024-post-quantum-only-protocol.md))
+
+| Topic | As accepted (2026-07-03) | Current |
+| ----- | ------------------------ | ------- |
+| Signature algorithm | ECDSA (P-256); `X-Public-Key` = EC public key | ML-DSA-65; `X-Public-Key` = ML-DSA public key |
+| `AUTH_SIGNABLE_VERSION` | 2 | 3 |
+| Nonce mechanism | Server-minted Redis nonces, consume-and-rotate | Unchanged |
 
 ## References
 

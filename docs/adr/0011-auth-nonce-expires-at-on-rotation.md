@@ -25,15 +25,12 @@ After consume, `authenticate` mints the next nonce and sets two response headers
 
 The client (`captureFeedApiNextNonce` in `feedApiAuth.ts`) stores `{ nonce, expiresAt }` from `X-Next-Nonce-Expires-At` when present, with the same `AUTH_NONCE_MIN_REMAINING_SECONDS` discard rule as challenge bootstrap. Falls back to local TTL only when the header is absent (backward compatibility).
 
-### Stable absolute expiry from Redis `PTTL`
+### Stable absolute expiry
 
-`AuthNonceStore` Redis `mint` and `get` compute:
+`expiresAtMs` must be stable across repeated reads of an unchanged key:
 
-```
-expiresAtMs = Date.now() + PTTL(key)
-```
-
-using Redis **`PTTL`** (milliseconds), not **`TTL`** (seconds). As wall clock advances, remaining PTTL decreases by the same amount, so repeated reads of an unchanged key return the **same** `expiresAtMs` (within sub-millisecond timing). The in-memory test store continues to store a fixed `expiresAtMs` at mint time.
+- **Mint** (rotation and challenge): the key was just `SET` with a known `EX`, so the store computes `expiresAtMs = Date.now() + AUTH_NONCE_TTL_SECONDS * 1000` directly — no `PTTL` read needed.
+- **Reuse reads:** `get` / `getOrMint` read the remaining lifetime with Redis **`PTTL`** (milliseconds), not **`TTL`** (seconds). As wall clock advances, remaining PTTL decreases by the same amount, so repeated reads of an unchanged key return the **same** `expiresAtMs` (within sub-millisecond timing). The in-memory test store continues to store a fixed `expiresAtMs` at mint time.
 
 Near-expiry remint in `getOrMintAuthNonce` still uses `expiresAtMs` against `AUTH_NONCE_MIN_REMAINING_SECONDS`; no change to consume or challenge-reuse semantics.
 
@@ -54,8 +51,7 @@ Near-expiry remint in `getOrMintAuthNonce` still uses `expiresAtMs` against `AUT
 ### Negative / limitations
 
 - One additional response header on every authenticated response; clients must read it for best expiry accuracy (fallback remains).
-- `GET` + `PTTL` are two Redis round-trips on read; a Lua script could combine them later if needed.
-- Minor sub-ms jitter remains if `GET` and `PTTL` are not atomic.
+- `GET` + `PTTL` are combined in one Lua `EVAL` on challenge reuse; rotation derives `expiresAtMs` without any `PTTL` read.
 
 ## Alternatives considered
 
@@ -70,6 +66,20 @@ Near-expiry remint in `getOrMintAuthNonce` still uses `expiresAtMs` against `AUT
 ### Use `TTL` and round `expiresAt` to second boundaries
 
 - Still drifts within a second; does not fix the observed ~500 ms slide on back-to-back challenges.
+
+## Changes
+
+### 2026-07-04 — [0013](./0013-atomic-get-or-mint-auth-challenge.md)
+
+| Topic | As accepted (2026-07-04) | Current |
+| ----- | ------------------------ | ------- |
+| Challenge reuse reads | `GET` + `PTTL` as two Redis round-trips; sub-ms jitter possible when not atomic | One atomic Lua `EVAL` (`getOrMint`): `GET` + `PTTL` + conditional `SET` |
+
+### 2026-08-14 — [0021](./0021-auth-nonce-consume-and-rotate-with-redis-pipeline.md)
+
+| Topic | As accepted (2026-07-04) | Current |
+| ----- | ------------------------ | ------- |
+| Rotation `expiresAtMs` | `PTTL` read after `SET` | Derived from the known `EX` at rotation time (`Date.now() + TTL * 1000`; no `PTTL`) |
 
 ## References
 

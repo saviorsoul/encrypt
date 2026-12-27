@@ -38,17 +38,17 @@ Split nonce acquisition into two server paths:
 - **`AUTH_NONCE_TTL_SECONDS`** reduced from 1 hour to **15 minutes** (server Redis `EX` and client `localStorage` cache).
 - **`AUTH_NONCE_MIN_REMAINING_SECONDS`** = **30** — minimum usable lifetime before bootstrap remints or the client discards a cached nonce.
 - **Problem:** challenge could return a nonce with only seconds left on its Redis TTL; signing and network latency then arrive after expiry → consume fails with **401**.
-- **Server:** `getOrMintAuthNonce` checks remaining TTL (`TTL` on Redis). If fewer than 30 seconds remain, **mint a fresh nonce** instead of returning the dying one.
+- **Server:** `getOrMintAuthNonce` checks remaining lifetime with Redis **`PTTL`** (milliseconds — stable `expiresAt`, [ADR 0011](./0011-auth-nonce-expires-at-on-rotation.md)). If fewer than 30 seconds remain, **mint a fresh nonce** instead of returning the dying one.
 - **Challenge response:** `{ nonce, expiresAt }` where `expiresAt` is server Unix ms — client stores this in `localStorage` instead of assuming a full TTL from local clock.
 - **Client:** `feedApiAuth.ts` drops cached nonces when `expiresAt - now < 30s` and fetches a new challenge before signing.
 
 ### Challenge + rotation (updated flow)
 
 1. **Bootstrap:** `POST /api/auth/challenge` with `{ keyId }` → `{ nonce, expiresAt }`. First call mints; **repeat calls return the same nonce while it is unconsumed and not near expiry**.
-2. **Authenticated request:** verify, consume, mint next nonce, set `X-Next-Nonce` (unchanged).
+2. **Authenticated request:** verify, consume, mint next nonce, set `X-Next-Nonce` + `X-Next-Nonce-Expires-At` (unchanged).
 3. **Steady state:** client caches `X-Next-Nonce` — one round-trip per API call after bootstrap (unchanged).
 
-`mint` still **replaces** when invoked explicitly (post-auth rotation). Challenge reuses a pending nonce when it has sufficient TTL; otherwise it mints fresh.
+The store's `mint` still **replaces** unconditionally (tests and fresh-mint paths); production post-auth rotation uses `consumeAndRotate`. Challenge reuses a pending nonce when it has sufficient lifetime; otherwise it mints fresh.
 
 ## Consequences
 
@@ -57,7 +57,7 @@ Split nonce acquisition into two server paths:
 - Third parties can no longer invalidate another user’s pending nonce by calling the open challenge endpoint with that user’s `keyId`.
 - Aligns server behaviour with the public bootstrap contract: challenge is “give me the current pending nonce,” not “rotate this identity’s pending nonce.”
 - Challenge responses include server-authoritative `expiresAt` so clients do not sign with nearly-expired nonces.
-- No change to single-use consume, rotation, or signable v2 security — an attacker still cannot authenticate without the private key.
+- No change to single-use consume, rotation, or signable security — an attacker still cannot authenticate without the private key.
 
 ### Negative / limitations
 
@@ -83,6 +83,18 @@ Split nonce acquisition into two server paths:
 | Redis expiry read         | `TTL` (seconds)          | `PTTL` (ms) — stable `expiresAt` on repeated challenge reuse            |
 | Rotation response         | `X-Next-Nonce` only      | `X-Next-Nonce` + `X-Next-Nonce-Expires-At`; client stores server expiry |
 | Steady-state client cache | `X-Next-Nonce` only      | nonce + `expiresAt` from rotation header (same contract as challenge)   |
+
+### 2026-08-14 — [0021](./0021-auth-nonce-consume-and-rotate-with-redis-pipeline.md)
+
+| Topic                     | As accepted (2026-07-04)                                              | Current                                                                        |
+| ------------------------- | --------------------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| Post-auth nonce rotation  | `authenticate` consumes the presented nonce, then `mint`s a fresh one for `X-Next-Nonce` | `consumeAndRotate` — one atomic Lua `EVAL` consumes the presented nonce and mints the next nonce |
+
+### 2026-12-18 — Post-quantum migration ([0024](./0024-post-quantum-only-protocol.md))
+
+| Topic | As accepted (2026-07-04) | Current |
+| ----- | ------------------------ | ------- |
+| Auth proof behind challenge reuse | v2 ECDSA (P-256) | v3 ML-DSA-65 (0024); challenge nonce mechanics unchanged |
 
 ## References
 

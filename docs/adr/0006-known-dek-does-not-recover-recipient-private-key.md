@@ -301,6 +301,15 @@ ADR 0006 exists so that ADR 0005’s shared-DEK model is not misread as “every
 - Would prevent co-recipients from seeing the same DEK.
 - **Rejected:** unnecessary for private-key safety; increases size and complexity; does not match the feed/share product model (ADR 0005).
 
+## Changes
+
+### 2026-12-18 — Post-quantum migration ([0024](./0024-post-quantum-only-protocol.md))
+
+| Topic | As accepted | Current |
+| ----- | ----------- | ------- |
+| Underlying hardness | ~128-bit ECDLP on P-256; wrap chain `ECDH → HKDF → AES-GCM` | Classical analysis retired — v10 wraps per-recipient shards with ML-KEM-768 and signs with ML-DSA-65 (LWE-based), so the ECDLP work factor no longer applies |
+| Non-recoverability property | Known DEK + message material does not recover a recipient's long-term private key | **Re-validated against v10 (2026-12-27): the property holds.** Recovering the recipient's ML-KEM-768 secret key from message material reduces to the underlying Module-LWE search problem (NIST Level 3, FIPS 203) — above the retired ~128-bit P-256 baseline. Knowing the DEK/plaintext still adds no shortcut (AES-GCM and HKDF stay one-way; the shared secret stays unknown; unlike v9 there is no ephemeral secret to guess — encapsulation randomness is folded into the public ciphertext). Guess-and-verify remains a bounded MLWE oracle, and message volume still grows coverage-after-compromise rather than reducing work. ML-DSA-65 (SUF-CMA) signatures add no key-recovery path either |
+
 ## References
 
 - Related ADRs:

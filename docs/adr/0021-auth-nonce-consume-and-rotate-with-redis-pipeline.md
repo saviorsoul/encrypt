@@ -6,7 +6,7 @@
 
 ## Context
 
-[ADR 0009](./0009-api-authentication-with-server-minted-redis-nonces.md) and [ADR 0012](./0012-auth-nonce-consumed-before-route-validation.md) define post-auth rotation: after a valid ECDSA proof, `authenticate` **consumes** the presented nonce from Redis and **mints** the next nonce for `X-Next-Nonce`.
+[ADR 0009](./0009-api-authentication-with-server-minted-redis-nonces.md) and [ADR 0012](./0012-auth-nonce-consumed-before-route-validation.md) define post-auth rotation: after a valid ML-DSA-65 proof, `authenticate` **consumes** the presented nonce from Redis and **mints** the next nonce for `X-Next-Nonce`.
 
 The first implementation used two separate store calls:
 
@@ -33,7 +33,7 @@ Add **`consumeAndRotate(keyId, nonce)`** to `AuthNonceStore`. Returns a discrimi
 
 [ADR 0009](./0009-api-authentication-with-server-minted-redis-nonces.md) keeps **one pending nonce per `keyId`**. Each successful rotation replaces it — a presented nonce is single-use. That is intentional replay protection, not a gap in `consumeAndRotate`.
 
-If a client sends **two authenticated requests for the same `keyId` in parallel** with the **same cached nonce**, ECDSA may verify on both, but only one request **`rotated`**s; the other gets **`mismatch`** (401 + `X-Next-Nonce` with the current pending value). Different `keyIds` are independent. Clients serialize per key (`feedApiAuth.ts`: `withKeyAuthLock`, in-flight counting) or retry after 401 using `X-Next-Nonce`.
+If a client sends **two authenticated requests for the same `keyId` in parallel** with the **same cached nonce**, the signature may verify on both, but only one request **`rotated`**s; the other gets **`mismatch`** (401 + `X-Next-Nonce` with the current pending value). Different `keyIds` are independent. Clients serialize per key (`feedApiAuth.ts`: `withKeyAuthLock`, in-flight counting) or retry after 401 using `X-Next-Nonce`.
 
 #### Redis — Lua script
 
@@ -68,8 +68,8 @@ No request batching or pipeline queue: each rotation is a single direct `redis.e
 
 ### Negative / limitations
 
-- Many concurrent users each pay one Redis RTT per rotation independently; acceptable at current scale given measured cost vs handler/ECDSA work.
-- **Production load:** if authenticated traffic grows large enough that Redis RTT becomes a bottleneck (many concurrent users per API replica finishing ECDSA verify in the same window), revisit **batching** `consumeAndRotate` calls — e.g. an in-process queue flushed via `redis.multi().execAsPipeline()` with multiple `EVAL`s in one network round trip. Not implemented now; measure in production before adding queue/throttle complexity (see rejected alternative below).
+- Many concurrent users each pay one Redis RTT per rotation independently; acceptable at current scale given measured cost vs handler/signature-verification work.
+- **Production load:** if authenticated traffic grows large enough that Redis RTT becomes a bottleneck (many concurrent users per API replica finishing signature verification in the same window), revisit **batching** `consumeAndRotate` calls — e.g. an in-process queue flushed via `redis.multi().execAsPipeline()` with multiple `EVAL`s in one network round trip. Not implemented now; measure in production before adding queue/throttle complexity (see rejected alternative below).
 
 ## Alternatives considered
 
@@ -79,7 +79,7 @@ No request batching or pipeline queue: each rotation is a single direct `redis.e
 
 ### Optional Redis pipeline batching (`multi().execAsPipeline()` + throttle)
 
-- Queue rotations and flush batches of `CONSUME_AND_ROTATE_NONCE_SCRIPT` `EVAL`s through `redis.multi().execAsPipeline()` (one RTT for N different `keyIds`). Optional throttle window to coalesce staggered completions after ECDSA verify.
+- Queue rotations and flush batches of `CONSUME_AND_ROTATE_NONCE_SCRIPT` `EVAL`s through `redis.multi().execAsPipeline()` (one RTT for N different `keyIds`). Optional throttle window to coalesce staggered completions after signature verification.
 - Prototyped with an in-process queue and `lodash.throttle`; load testing at current scale showed marginal Redis savings vs added coordination code. **Deferred** — reconsider if production metrics show Redis nonce rotation as a top cost under high concurrent-user load.
 
 ### Rely on `node-redis` automatic pipelining only
@@ -93,6 +93,15 @@ No request batching or pipeline queue: each rotation is a single direct `redis.e
 ### HTTP batch endpoint + nonce window (same user)
 
 - Targets bulk same-user sync, not many concurrent users; out of scope.
+
+## Changes
+
+### 2026-12-18 — Post-quantum migration ([0024](./0024-post-quantum-only-protocol.md))
+
+| Topic | As accepted | Current |
+| ----- | ----------- | ------- |
+| Proof verified before rotation | v2 ECDSA (P-256) | v3 ML-DSA-65 (0024) |
+| `consumeAndRotate` mechanics and wire protocol | Single Lua `EVAL`; `X-Next-Nonce` / `X-Next-Nonce-Expires-At` | Unchanged |
 
 ## References
 

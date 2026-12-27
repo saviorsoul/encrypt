@@ -6,6 +6,7 @@ on:
     paths:
       - 'apps/**'
       - 'packages/core/**'
+      - 'docs/**'
       - 'package-lock.json'
       - 'package.json'
       - '.nvmrc'

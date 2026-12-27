@@ -9,8 +9,8 @@ An ADR captures **why** a decision was made, not only **what** was implemented. 
 | ADR | Title | Status |
 |-----|-------|--------|
 | [0001](./0001-use-architecture-decision-records.md) | Use Architecture Decision Records | Accepted |
-| [0002](./0002-in-memory-non-extractable-private-key-cache.md) | In-memory non-extractable private key cache | Accepted |
-| [0003](./0003-ephemeral-sender-ecdhe-for-key-manifest-shards.md) | Ephemeral sender ECDHE for key-manifest shards | Accepted |
+| [0002](./0002-in-memory-non-extractable-private-key-cache.md) | In-memory non-extractable private key cache | Superseded by [0024](./0024-post-quantum-only-protocol.md) |
+| [0003](./0003-ephemeral-sender-ecdhe-for-key-manifest-shards.md) | Ephemeral sender ECDHE for key-manifest shards | Superseded by [0024](./0024-post-quantum-only-protocol.md) |
 | [0004](./0004-main-process-owns-external-file-reads.md) | Main process owns external file reads (no path-based IPC from renderer) | Accepted |
 | [0005](./0005-feed-share-and-comments-parent-dek-model.md) | Feed share and comments: `parentMessageId`, shared DEK, and delivery isolation | Accepted |
 | [0006](./0006-known-dek-does-not-recover-recipient-private-key.md) | Known DEK and message material do not recover a recipient’s private key | Accepted |
@@ -31,6 +31,10 @@ An ADR captures **why** a decision was made, not only **what** was implemented. 
 | [0021](./0021-auth-nonce-consume-and-rotate-with-redis-pipeline.md) | Auth nonce consume-and-rotate | Accepted |
 | [0022](./0022-registration-via-friendship.md) | Registration via friendship (`users` row after first friendship) | Accepted |
 | [0023](./0023-feed-invitational-only-deployment-mode.md) | Feed invitational-only deployment mode (`VITE_FEED_INVITATIONAL_ONLY`) | Accepted |
+| [0024](./0024-post-quantum-only-protocol.md) | Post-quantum-only protocol (no hybrid, no classical fallback) | Accepted |
+| [0025](./0025-single-multi-key-private-key-file.md) | Single multi-key private key file (post-quantum login + encryption) | Accepted |
+| [0026](./0026-intentional-kem-key-rotation.md) | Intentional ML-KEM key rotation with bounded forward secrecy | Postponed |
+| [0027](./0027-hkdf-context-binding-for-ml-kem-kek-derivation.md) | Keep HKDF over the ML-KEM secret and bind KEK derivation to the wrap context | Accepted |
 
 ## When to write an ADR
 

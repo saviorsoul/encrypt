@@ -6,7 +6,7 @@
 
 ## Context
 
-[ADR 0009](./0009-api-authentication-with-server-minted-redis-nonces.md) places `authenticate` on all `/api` routes (except public bootstrap and health). The middleware verifies the v2 ECDSA proof, **consumes the nonce**, mints the next nonce (`X-Next-Nonce`), then calls `next()`.
+[ADR 0009](./0009-api-authentication-with-server-minted-redis-nonces.md) places `authenticate` on all `/api` routes (except public bootstrap and health). The middleware verifies the v3 ML-DSA-65 proof, **consumes the nonce**, rotates to the next nonce (`X-Next-Nonce`), then calls `next()`.
 
 Per-route middleware — `validateBody`, `requireAuthenticatedSigner`, `verifySignature`, and handlers — runs **after** `authenticate`. A request can therefore pass cryptographic authentication and still fail with **400** (schema), **403** (signer binding), or **500** (handler error).
 
@@ -19,10 +19,9 @@ It is not obvious whether the nonce should be consumed only when the handler suc
 Order inside `authenticate`:
 
 1. Validate auth headers and `timeSlot`
-2. Verify ECDSA signature over the signable (method, path, query, `bodyHash` when applicable, `nonce`)
-3. **Consume nonce** from Redis (atomic compare-and-delete)
-4. **Mint** next nonce and set response headers
-5. `await next()` — route middleware and handler
+2. Verify the ML-DSA-65 signature over the signable (method, path, query, `bodyHash` when applicable, `nonce`)
+3. **Consume-and-rotate** the nonce from Redis in one atomic Lua `EVAL` ([ADR 0021](./0021-auth-nonce-consume-and-rotate-with-redis-pipeline.md)) and set response headers
+4. `await next()` — route middleware and handler
 
 This is **intentional replay protection**: a captured `{ headers, body }` pair cannot be submitted again even if the first attempt was rejected by business rules. The signature and nonce together constitute a single-use capability for that exact request descriptor.
 
@@ -70,3 +69,10 @@ This is **intentional replay protection**: a captured `{ headers, body }` pair c
 | Topic | As accepted (2026-07-04) | Current |
 | ----- | ------------------------ | ------- |
 | Steps 3–4 in `authenticate` | Separate `consume` + `mint` | Single `consumeAndRotateAuthNonce` (one atomic Lua `EVAL` per request) |
+
+### 2026-12-18 — Post-quantum migration ([0024](./0024-post-quantum-only-protocol.md))
+
+| Topic | As accepted (2026-07-04) | Current |
+| ----- | ------------------------ | ------- |
+| Proof verified in `authenticate` | v2 ECDSA proof (P-256) | v3 ML-DSA-65 proof (0024) |
+| Consume-before-validation order | Nonce consumed immediately after valid proof | Unchanged |
