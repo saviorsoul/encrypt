@@ -43,3 +43,7 @@ apps/feed-lab/web/e2e/keys/
 npm-debug.log*
 yarn-debug.log*
 yarn-error.log*
+
+# Lean verification project (Phase 1)
+verification/.lake/
+verification/lake-manifest.json
