@@ -20,8 +20,9 @@ We maintain Architecture Decision Records (ADRs) under `docs/adr/`.
 When a later decision **refines** an accepted ADR but does not fully supersede it:
 
 1. Add a **new ADR** with the full context and decision for the change.
-2. In the **older ADR**, append a **`## Changes`** section (create it if missing). Add a dated subsection that links to the new ADR and records what shifted — typically as a table: *as accepted* vs *current*.
-3. Leave the original **Context**, **Decision**, and **Consequences** text as it was when accepted. Touch it only when a reader would otherwise be misled by a fact that cannot live in **Changes** (keep such edits as small as possible).
+2. **Update the older ADR's `Decision` and `Consequences` to reflect current behavior** — the body of an accepted ADR must describe how things work today.
+3. In the **older ADR**, append a **`## Changes`** section (create it if missing). Add a dated subsection that links to the new ADR and records the delta — typically as an **As accepted | Current** table, where *As accepted* preserves the pre-update text.
+4. Leave **Context** and **Alternatives considered** as they were when accepted (historical record), unless a reader would otherwise be misled by a fact that cannot live in **Changes**.
 
 When a decision is **fully replaced**, mark the old ADR **Superseded by [NNNN](./NNNN-….md)** and still prefer a new ADR over editing the old body.
 

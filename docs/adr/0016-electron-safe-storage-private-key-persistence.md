@@ -5,12 +5,12 @@
 
 ## Context
 
-[ADR 0002](./0002-in-memory-non-extractable-private-key-cache.md) caches imported private keys **in memory only** when the user enables **Cache private key**. That fits the web app: closing the tab drops the cache, and no JWK bytes are written to browser storage.
+[ADR 0002](./0002-in-memory-non-extractable-private-key-cache.md) (superseded by [ADR 0024](./0024-post-quantum-only-protocol.md)) caches imported private keys **in memory only** when the user enables **Cache private key**. That fits the web app: closing the tab drops the cache, and no key bytes are written to browser storage.
 
 The Electron desktop build has different UX constraints:
 
 - **Tray encrypt** and **deep links** may run crypto while the window is hidden; users expect not to re-pick the key file every time.
-- **Hide-to-tray** keeps the renderer alive, but a full **Quit** or renderer reload still clears the in-memory cache from ADR 0002.
+- **Hide-to-tray** keeps the renderer alive, but a full **Quit** or renderer reload still clears the in-memory cache.
 - **Restart** forces another file pick even with caching enabled, which is especially painful for a native app.
 
 Electron provides [`safeStorage`](https://www.electronjs.org/docs/latest/api/safe-storage): encrypt/decrypt strings using the OS credential store (macOS Keychain, Windows DPAPI, Linux secret stores such as GNOME Keyring or KWallet). This is the standard way to persist secrets in Electron without inventing a custom wrap key.
@@ -19,7 +19,7 @@ On Linux, the active backend depends on the desktop environment and installed se
 
 We still want:
 
-- Private keys imported as **non-extractable** `CryptoKey` objects in the renderer for all crypto operations.
+- Private keys held in the renderer as **raw ML-DSA / ML-KEM bytes** for all crypto operations ([ADR 0024](./0024-post-quantum-only-protocol.md)).
 - Explicit wipe via **Clean local data** (logout clears in-memory cache only; see Decision §5).
 - Main process to own privileged I/O, consistent with [ADR 0004](./0004-main-process-owns-external-file-reads.md).
 
@@ -27,16 +27,16 @@ We still want:
 
 On Electron, **safeStorage is the only private-key source** after an account has been imported on this device. The file picker appears only when logging into an account whose key is not yet stored in safeStorage.
 
-1. **Main process** encrypts the slim private JWK JSON with `safeStorage.encryptString()` and writes the ciphertext to `userData/safe-private-keys/{keyId}.bin`. Filenames use the RFC 7638 thumbprint (`keyId`); path traversal is rejected.
-2. **Renderer** imports JWK → non-extractable `CryptoKey`s for crypto. An **optional** in-memory cache of those `CryptoKey`s avoids repeated safeStorage decrypt + import; it is not the source of truth (see [Alternatives considered](#always-load-from-safestorage-no-memory-cache)).
+1. **Main process** encrypts the private key material — the PQ multi-key envelope text ([ADR 0025](./0025-single-multi-key-private-key-file.md)) — with `safeStorage.encryptString()` and writes the ciphertext to `userData/safe-private-keys/{keyId}.bin`. Filenames use the RFC 7638 thumbprint (`keyId`); path traversal is rejected.
+2. **Renderer** holds the imported key material for crypto — raw ML-DSA / ML-KEM bytes in JS memory ([ADR 0024](./0024-post-quantum-only-protocol.md)). An **optional** in-memory cache of that material avoids repeated safeStorage decrypt + import; it is not the source of truth (see [Alternatives considered](#always-load-from-safestorage-no-memory-cache)).
 3. **`withUploadedPrivateKey()` on Electron** tries, in order: in-memory cache → safeStorage load by `keyId` → file picker **only if** `has(keyId)` is false. If a file exists but decrypt fails, the app errors instead of re-prompting.
 4. **First login for an account on this device**: `ElectronPrivateKeyWarmup` prompts once to import the private key file into safeStorage (after onboarding is complete). New accounts generated in-app are written to safeStorage during onboarding — no import picker.
 5. **Clear on clean local data**: `clearSessionPrivateKeyStorage()` deletes safeStorage files. **Logout** clears only the in-memory cache; OS keychain entries survive for the next login.
 6. **Secure-backend gate**: `isPrivateKeyEncryptionAvailable()` requires both `safeStorage.isEncryptionAvailable()` and `safeStorage.getSelectedStorageBackend() !== 'basic_text'`.
 7. **No cache toggle on Electron**: the web “Cache private key” switch is hidden; desktop always uses the OS keychain model.
-8. **Session-locked keychain IPC**: main enforces a phase machine (`boot` → `unlock` → `locked`). After login warmup loads the bound account `keyId` and the renderer caches `CryptoKey`s, `arm-session` locks further `load` / `store` / `has` / file-picker IPC until logout or **Clean local data**. Renderer crypto uses the in-memory cache only. `keyId` is bound via `tray:set-auth-state` and `begin-session`.
+8. **Session-locked keychain IPC**: main enforces a phase machine (`boot` → `unlock` → `locked`). After login warmup loads the bound account `keyId` and the renderer caches the imported key material, `arm-session` locks further `load` / `store` / `has` / file-picker IPC until logout or **Clean local data**. Renderer crypto uses the in-memory cache only. `keyId` is bound via `tray:set-auth-state` and `begin-session`.
 
-The web app and browser builds are **unchanged**: file picker + optional in-memory cache (ADR 0002).
+The web app and browser builds are **unchanged**: file picker + optional in-memory cache.
 
 IPC surface (preload → main):
 
@@ -45,9 +45,9 @@ IPC surface (preload → main):
 | `private-key:safe-storage:get-status` | Whether persistence is secure (`available`), active backend, and reason when unavailable — always allowed |
 | `private-key:safe-storage:begin-session` | Bind the unlock window to the authenticated account `keyId` |
 | `private-key:safe-storage:has` | Whether ciphertext exists for the bound `keyId` — `unlock` phase only |
-| `private-key:safe-storage:store` | Encrypt and write JWK text for the bound `keyId` — `unlock` phase only |
-| `private-key:safe-storage:load` | Decrypt JWK text for the bound `keyId` — `unlock` phase only |
-| `private-key:safe-storage:arm-session` | Lock keychain IPC after renderer has cached non-extractable `CryptoKey`s |
+| `private-key:safe-storage:store` | Encrypt and write the key-envelope text for the bound `keyId` — `unlock` phase only |
+| `private-key:safe-storage:load` | Decrypt the key-envelope text for the bound `keyId` — `unlock` phase only |
+| `private-key:safe-storage:arm-session` | Lock keychain IPC after renderer has cached the imported key material |
 | `private-key:safe-storage:get-session-state` | Dev-only: read `{ phase, boundKeyId, isLoggedIn }` for manual verification |
 | `private-key:safe-storage:clear-all-for-clean-local-data` | Delete all stored ciphertext files and reset session — **Clean local data** only |
 | `private-key:pick-from-dialog` | Native private-key file picker — `unlock` phase only |
@@ -104,17 +104,17 @@ Automated coverage: `src/tests/electron/privateKeySafeStorageSession.test.js` (`
 
 - Desktop users stay unlocked across logout/restart; keys are wiped only via **Clean local data**.
 - Ciphertext at rest is bound to the OS user account via platform keychain/DPAPI/Linux secret store — not plaintext on disk (when a real backend is selected).
-- Renderer still uses non-extractable `CryptoKey`s; safeStorage is a reload path, not the runtime crypto surface.
+- Renderer holds the key material as raw bytes in JS memory; safeStorage is a reload path, not the runtime crypto surface.
 - Web threat model and code paths stay isolated behind `VITE_ELECTRON`.
 
 ### Negative / limitations
 
-- **Stronger persistence than ADR 0002**: encrypted JWK bytes survive logout and app restart until **Clean local data**. Anyone with the OS user session + a running app process could decrypt via `safeStorage`.
-- **JWK crosses IPC on each load** from safeStorage (main decrypts → renderer imports → JWK discarded from app variables). Same-machine IPC only. Dropping the in-memory `CryptoKey` cache reduces how long imported keys stay reachable, but does **not** remove this IPC hop while crypto stays in the renderer.
-- **Non-extractable `CryptoKey`s are still usable by renderer JS** during an operation (and while cached). `exportKey()` is blocked; sign/decrypt/derive are not. This does not defend against XSS or a compromised renderer bundle.
+- **Stronger persistence than the memory-only cache**: encrypted key material survives logout and app restart until **Clean local data**. Anyone with the OS user session + a running app process could decrypt via `safeStorage`.
+- **Key material crosses IPC on each load** from safeStorage (main decrypts the envelope → renderer imports). Same-machine IPC only. Dropping the in-memory key cache reduces how long imported keys stay reachable, but does **not** remove this IPC hop while crypto stays in the renderer.
+- **Renderer-held key material is usable by renderer JS** during an operation (and while cached) — the keys are raw bytes in JS memory, so export is possible alongside sign/decrypt/derive. This does not defend against XSS or a compromised renderer bundle.
 - **Linux backend variance**: semantics depend on the selected secret store (`gnome-libsecret`, KWallet variants, etc.); we do not normalize behavior beyond Electron's backend selection.
 - **Linux `basic_text` fallback**: when no secret store is available, Electron encrypts with a hardcoded password. We detect `getSelectedStorageBackend() === 'basic_text'` and **do not persist** private keys; in-memory cache only.
-- **Active renderer compromise** (XSS, malicious dependency) can still _use_ cached `CryptoKey`s during a session. Session-locked keychain IPC blocks post-warmup `load` / `store` / `has` / file picker from the renderer but not signing/decryption with cached keys.
+- **Active renderer compromise** (XSS, malicious dependency) can still _use_ the cached key material during a session. Session-locked keychain IPC blocks post-warmup `load` / `store` / `has` / file picker from the renderer but not signing/decryption with cached keys.
 - **Multi-account** stores one file per `keyId`; each account is loaded by explicit `keyId` only.
 
 ## Alternatives considered
@@ -153,7 +153,7 @@ Automated coverage: `src/tests/electron/privateKeySafeStorageSession.test.js` (`
 
 ### Session-locked keychain IPC
 
-Implemented in Decision §8. Main auto-locks after the renderer arms the session (`private-key:safe-storage:arm-session`), which runs once the in-memory `CryptoKey` cache is warm — not immediately when `load` returns JWK over IPC. See `apps/encrypt/desktop/electron/privateKeySafeStorageSession.js`.
+Implemented in Decision §8. Main auto-locks after the renderer arms the session (`private-key:safe-storage:arm-session`), which runs once the in-memory key cache is warm — not immediately when `load` returns the key material over IPC. See `apps/encrypt/desktop/electron/privateKeySafeStorageSession.js`.
 
 ## Hardening backlog (Electron private key)
 
@@ -162,7 +162,7 @@ Implemented in Decision §8. Main auto-locks after the renderer arms the session
 | **Rate-limit `load` in `unlock`** | Brute-force / probing | Low value (thumbprint space) but cheap |
 | **Idle lock (drop cache + phase → `boot`)** | Long-lived tray sessions | Optional UX trade-off; requires re-login warmup |
 | **User-gesture gate for first keychain decrypt** | Drive-by warmup | “Unlock keychain” button vs silent warmup on login |
-| **Main-process crypto** | JWK / `CryptoKey` in renderer at all | Large refactor; postponed — [ADR 0017](./0017-electron-main-process-private-key-crypto.md) |
+| **Main-process crypto** | Raw key bytes in renderer at all | Large refactor; postponed — [ADR 0017](./0017-electron-main-process-private-key-crypto.md) |
 
 ## Flow (Electron)
 
@@ -178,6 +178,16 @@ withUploadedPrivateKey(fn)
         └─ first use of account on device ──► file picker ──► safeStorage.store ──► fn(material)
 ```
 
+## Changes
+
+### 2026-12-18 — Post-quantum migration ([0024](./0024-post-quantum-only-protocol.md), [0025](./0025-single-multi-key-private-key-file.md))
+
+| Topic | As accepted | Current |
+| ----- | ----------- | ------- |
+| Persisted payload | Slim private JWK JSON (P-256) | PQ multi-key envelope text (ML-DSA + ML-KEM), keyed by the same `keyId` (0025) |
+| Renderer key handling | Import JWK → non-extractable `CryptoKey`s | Raw key bytes in JS memory (no non-extractable `CryptoKey` for ML-DSA / ML-KEM) |
+| safeStorage mechanism | OS-keychain encrypt/decrypt, session-locked IPC, wipe via Clean local data | Unchanged — only the payload shape changes |
+
 ## References
 
 - Code:
@@ -189,4 +199,4 @@ withUploadedPrivateKey(fn)
   - `apps/encrypt/web/src/crypto/privateKeyFile.ts` — `withUploadedPrivateKey` integration
   - `apps/encrypt/web/src/crypto/sessionPrivateKeyStorage.ts` — in-memory cache + clear
   - `apps/encrypt/web/src/components/providers/ElectronPrivateKeyWarmup.tsx` — login warmup
-- Related ADRs: [0002](./0002-in-memory-non-extractable-private-key-cache.md), [0004](./0004-main-process-owns-external-file-reads.md), [0017](./0017-electron-main-process-private-key-crypto.md) (postponed main-process crypto)
+- Related ADRs: [0002](./0002-in-memory-non-extractable-private-key-cache.md) (superseded by [0024](./0024-post-quantum-only-protocol.md)), [0004](./0004-main-process-owns-external-file-reads.md), [0017](./0017-electron-main-process-private-key-crypto.md) (postponed main-process crypto)

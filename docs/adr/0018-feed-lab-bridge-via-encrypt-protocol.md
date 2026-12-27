@@ -61,7 +61,7 @@ Oracle results are encrypted to a per-tab **bridge session** public key (ECDH + 
 
 ### 6. User confirmation
 
-Every `feed-op` shows an in-app confirmation dialog before crypto runs (mirrors feed-lab `SignNetworkRequestProvider`). `feed-pair` shows an origin approval dialog once per pairing.
+Every `feed-op` shows an in-app confirmation dialog before crypto runs (mirrors feed-lab `SignNetworkRequestProvider`), **except** validated `op-quick` (`api-auth-get`) requests, which may run without a dialog after `feed-pair` ([ADR 0019](./0019-feed-lab-bridge-selective-confirmation.md)); `ecdsa-sign`, `ecdh-agree`, and invalid quick payloads still confirm. `feed-pair` shows an origin approval dialog once per pairing.
 
 ### 7. `shell:open-external` hardening (Electron)
 
@@ -157,15 +157,14 @@ Rationale: hash-route validation is only relevant when the protocol bridge is en
 | ----- | ----------- | ------- |
 | `feed-op` confirmation | Every `feed-op` shows a confirmation dialog before crypto runs | After `feed-pair`, validated **`op-quick`** (`api-auth-get`) may run without a dialog; `ecdsa-sign`, `ecdh-agree`, and invalid quick payloads still confirm |
 
-### 2026-08-08
+### 2026-08-08 — Thin oracles replace fat payload ops
 
-Refined the bridge from fat payload operations to **thin oracles** (`ecdh-agree`, `ecdsa-sign`) with **session-encrypted** callback records:
+| Topic | As accepted | Current |
+| ----- | ----------- | ------- |
+| `feed-op` shape | Fat payload operations (`encrypt-message`, `decrypt-message`, …) | Thin oracles (`ecdh-agree`, `ecdsa-sign`); feed-lab performs bulk symmetric crypto locally |
+| Callback record | Cleartext `result` query param | `record` — base64url JSON encrypted to the bridge session key (`FeedBridgeEncryptedStorageRecord`) |
 
-- Added [`feedLabBridgeSessionCrypto.ts`](../../packages/core/src/feed/feedLabBridgeSessionCrypto.ts) for bridge session envelopes.
-- Added [`feedLabBridgeOracles.ts`](../../packages/core/src/feed/feedLabBridgeOracles.ts) (app-side signing/ECDH only).
-- Added [`feedLabBridgeClientCrypto.ts`](../../packages/core/src/feed/feedLabBridgeClientCrypto.ts) (feed-lab-side encrypt/decrypt using oracle callbacks).
-- Removed [`feedLabBridgeOps.ts`](../../packages/core/src/feed/feedLabBridgeOps.ts) (fat ops).
-- Callback query param is now `record` (encrypted storage shape) instead of cleartext `result`.
+Implementation: added `feedLabBridgeSessionCrypto.ts` (bridge session envelopes), `feedLabBridgeOracles.ts` (app-side signing/ECDH only), and `feedLabBridgeClientCrypto.ts` (feed-lab-side encrypt/decrypt using oracle callbacks); removed `feedLabBridgeOps.ts` (fat ops).
 
 Threat model notes:
 

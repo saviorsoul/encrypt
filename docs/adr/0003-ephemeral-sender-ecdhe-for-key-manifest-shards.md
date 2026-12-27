@@ -1,6 +1,6 @@
 # 0003. Ephemeral sender ECDHE for key-manifest shards
 
-- **Status:** Accepted
+- **Status:** Superseded by [0024](./0024-post-quantum-only-protocol.md)
 - **Date:** 2026-06-18
 
 ## Context

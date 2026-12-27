@@ -5,11 +5,11 @@
 
 ## Context
 
-Feed posts use envelope encryption (ADR 0003): one random AES-256 **message DEK** encrypts `encryptedContent` once; each recipient gets an ECDHE-wrapped shard in `keyManifest`. Everyone who unwraps the DEK reads the **same plaintext**.
+Feed posts use envelope encryption: one random AES-256 **message DEK** encrypts `encryptedContent` once; each recipient gets a shard wrapped to their own ML-KEM-768 public key (ADR 0024) in `keyManifest`. Everyone who unwraps the DEK reads the **same plaintext**.
 
 The product extends that model in two directions:
 
-1. **Share** - grant additional recipients access to an existing post **without re-encrypting the body**. The sharer unwraps the parent DEK from their own delivery shard, then runs a **new** ephemeral ECDHE wrap for the selected recipients.
+1. **Share** - grant additional recipients access to an existing post **without re-encrypting the body**. The sharer unwraps the parent DEK from their own delivery shard, then runs a **new** per-recipient ML-KEM-768 wrap for the selected recipients (ADR 0024).
 2. **Comments** - encrypt discussion text under the **same parent DEK**, via a separate HKDF step. Comments do not add recipients to the parent `keyManifest` and do not re-wrap the DEK for others.
 
 Both features must anchor to the **original feed post** in local storage. IndexedDB is the source of truth for identity: `parentMessageId` is the **local row id** of the original post, not a portable content fingerprint and not embedded parent payloads in export files.
@@ -29,9 +29,9 @@ Today, share deliveries and original posts live in the same `messages` object st
 
 ### Share
 
-- **Wire payload** (`ManifestShareWirePayload`): signed metadata only - `parentMessageId`, `sharerPublicJwk`, `ephemeralPublicKey`, `sharerSignature`. No `keyManifest` in the core; shards ship beside it on export/import.
+- **Wire payload** (`ManifestShareWirePayload`): signed metadata only - `parentMessageId`, `sharerPublicJwk`, `sharerSignature` (ML-DSA-65). No `keyManifest` in the core; shards ship beside it on export/import.
 - **Storage**: new row in `messages` with `parentMessageId` set; share core in `payload`; per-recipient shards in `message_key_manifest` keyed by the **share delivery id** (not the parent id).
-- **DEK path**: sharer calls `decryptParentMessageDekFromDelivery` (parent row + whichever delivery row holds their shard), then `buildManifestShare` re-wraps that **same raw DEK** under a **fresh** ephemeral key pair for new recipients (`MANIFEST_SHARE_WRAP`).
+- **DEK path**: sharer calls `decryptParentMessageDekFromDelivery` (parent row + whichever delivery row holds their shard), then `buildManifestShare` re-wraps that **same raw DEK** for each new recipient under a **fresh ML-KEM-768 encapsulation** (`MANIFEST_SHARE_WRAP`).
 - **Parent ciphertext unchanged**: `encryptedContent` on the parent row is never rewritten. New recipients decrypt the parent body using their shard on the **share delivery** and the parent’s public core.
 
 ### Comments
@@ -39,7 +39,7 @@ Today, share deliveries and original posts live in the same `messages` object st
 - **Wire payload** (`CommentPayload`): signed body includes `parentMessageId` (local parent id), `senderPublicJwk`, random `salt`, and comment `encryptedContent`.
 - **Storage**: `comments` store - `(id, messageId → parent local id, payload, createdAt)`.
 - **DEK path**: author unwraps parent DEK via their shard (`decryptParentMessageDekForRecipient`), imports DEK bytes as HKDF key material, derives a **comment key** with `HKDF(DEK, salt, info=comment-v1:content)`, encrypts comment plaintext. Recipients with parent access repeat the same derivation using the salt on the wire.
-- **No second ECDHE round** for comments; no change to parent `keyManifest` when commenting.
+- **No second wrap round** for comments; no change to parent `keyManifest` when commenting.
 
 ```
 Parent post (id = P)
@@ -47,7 +47,7 @@ Parent post (id = P)
   keyManifest[P]      ← shards for original recipients
 
 Share delivery (id = S, parentMessageId = P)
-  share core          ← ephemeralPublicKey, sharerSignature, parentMessageId = P
+  share core          ← sharerSignature (ML-DSA-65), parentMessageId = P
   keyManifest[S]      ← shards for newly shared recipients (same message DEK)
 
 Comment (messageId = P)
@@ -55,22 +55,22 @@ Comment (messageId = P)
   commentKey               ← HKDF(message DEK, salt)
 ```
 
-## Why re-wrapping the DEK in share is safe (ECDHE setup)
+## Why re-wrapping the DEK in share is safe
 
-Sharing does **not** send the raw DEK in the export file. The sharer only ever distributes **another ECDHE-wrapped shard**, using the same pattern as original posts (ADR 0003):
+Sharing does **not** send the raw DEK in the export file. The sharer only ever distributes **another wrapped shard**, using the same per-recipient ML-KEM pattern as original posts (ADR 0024):
 
 1. Sharer unwraps parent DEK locally using **their** private key and a delivery shard they already hold.
-2. Client generates a **one-time** `ephemeral_private` for this share operation.
-3. For each new recipient (plus sharer as recipient):  
-   `KEK = HKDF(ECDHE(ephemeral_private, recipient_public), per-recipient salt)`  
+2. For each new recipient (plus sharer as recipient), the sharer encapsulates fresh to that recipient's ML-KEM-768 public key:  
+   `ct = ML-KEM-768.Encaps(recipient_public)` → `K`  
+   `KEK = HKDF(K, per-recipient salt, info)` (context-bound per ADR 0027)  
    `shard.encryptedDek = AES-GCM(KEK, message DEK)`
-4. `ephemeral_private` is discarded; only `ephemeralPublicKey` appears in the signed share core.
+3. `K` is fresh per encapsulation and never reused across recipients; only the recipient's ML-KEM secret key can decapsulate it.
 
 **Safety properties in this design:**
 
 - **Confidentiality of the DEK on the wire**: export/import carries wrapped shards, not the DEK. An eavesdropper without a recipient private key cannot unwrap.
 - **Binding to intended recipients**: each shard is addressed to one `keyId` (thumbprint of recipient public key). Wrong key → GCM failure.
-- **No sharer long-term key as universal opener**: shards use the **ephemeral** agreement key from this share event, not `ECDH(sharer_long_term_private, recipient_public)`. A leaked sharer signing/ECDH identity key does not, by itself, unwrap other users’ share shards (see ADR 0003 threat table).
+- **No sharer long-term key as universal opener**: shards are addressed to each recipient's ML-KEM public key — there is no shared secret involving the sharer's key. A leaked sharer signing key does not, by itself, unwrap other users’ share shards (ML-KEM recipient-only binding is inherent — ADR 0024).
 - **Parent body integrity**: parent `encryptedContent` and `senderSignature` are untouched; share signature covers share metadata only. Tampering with parent ciphertext is detected when verifying the parent manifest before decrypt.
 - **Same plaintext for all recipients**: intentional - share extends **who** can unwrap the existing DEK, not **what** the DEK encrypts.
 
@@ -86,7 +86,7 @@ Sharing does **not** send the raw DEK in the export file. The sharer only ever d
 
 - One DEK and one `encryptedContent` per post - simple mental model; share is ACL extension, comments are DEK-derived overlays.
 - `parentMessageId` gives a stable thread key for inbox deduplication (`filterFeedInboxMessages`), comment listing, and share validation.
-- Share re-wrap aligns with ADR 0003 ECDHE threat model (especially sharer ≠ original sender).
+- Share re-wrap keeps recipient-only binding: each share shard is addressed to one recipient's ML-KEM key (ADR 0024), so sharer ≠ original sender stays safe.
 - Storage split (core / shards / comments) maps cleanly to ACL-backed backend.
 
 ### Negative / limitations
@@ -112,7 +112,7 @@ A **thread** is one original feed post (`parentMessageId` / `messageId` = local 
 
 **What is not hidden from thread members:**
 
-- Per-comment encryption does **not** add new `keyManifest` recipients or a second ECDHE wrap. Comments are **not** “DMs under the post”; they are encrypted overlays on the **same** access plane as the parent body.
+- Per-comment encryption does **not** add new `keyManifest` recipients or a second wrap round. Comments are **not** “DMs under the post”; they are encrypted overlays on the **same** access plane as the parent body.
 - A user who gains access only via a **later share** can decrypt **all existing comments** on that post, not only comments written after they were shared.
 - Comment authors cannot restrict readership to a subset of parent recipients (e.g. hide a reply from one co-recipient).
 
@@ -142,6 +142,16 @@ This matches the product goal: comments are discussion on a shared encrypted pos
 ### Comment-specific ECDHE wrap per reader
 
 - **Rejected:** anyone with parent DEK can already read all comments; extra wraps add complexity without meaningful isolation in the current threat model.
+
+## Changes
+
+### 2026-12-18 — Post-quantum migration ([0024](./0024-post-quantum-only-protocol.md))
+
+| Topic | As accepted | Current |
+| ----- | ----------- | ------- |
+| Share re-wrap | Fresh ephemeral ECDHE key pair per share; `ephemeralPublicKey` in the signed share core | Per-recipient ML-KEM-768 encapsulation of the parent DEK; no ephemeral key pair, no `ephemeralPublicKey` |
+| Sharer / comment signature | ECDSA (ES256 / P-256) | ML-DSA-65 |
+| Parent DEK model | One DEK per post, shared across the thread; delivery isolation | Unchanged |
 
 ## References
 
