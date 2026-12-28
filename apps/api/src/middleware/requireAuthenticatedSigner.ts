@@ -1,8 +1,6 @@
 import type { Middleware } from 'koa';
-import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/jwkThumbprint';
+import { mlDsaPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
 import { forbidden, unauthorized } from '../lib/httpError.js';
 
 function readBodyPath(body: unknown, path: string): unknown {
@@ -26,14 +24,17 @@ function readBodyPath(body: unknown, path: string): unknown {
 
 type RequireAuthenticatedSignerOptions = {
   bodyPath?: string;
-  jwkField: string;
+  /** Body field carrying the signer's ML-DSA-65 public key (standard base64). */
+  publicKeyField: string;
 };
 
 /**
  * Bind encrypted-payload identity to API caller identity.
  *
- * Compares the thumbprint of `jwkField` in the body (e.g. senderPublicJwk)
- * to ctx.state.authenticatedKeyId set by authenticate().
+ * Recomputes the sender keyId — the base64url SHA-256 thumbprint of the
+ * ML-DSA-65 public key carried in `publicKeyField` (v10 identity addressing,
+ * ADR 0024) — and compares it to ctx.state.authenticatedKeyId set by
+ * authenticate().
  *
  * Does not verify senderSignature — use verifySignature for that.
  * Not used on plaintext routes (friendships, inbox reads, etc.).
@@ -54,16 +55,21 @@ export function requireAuthenticatedSigner(
       throw forbidden('Missing signed payload for sender binding.');
     }
 
-    const signerPublicJwk = (payload as Record<string, unknown>)[
-      options.jwkField
+    const signerPublicKeyB64 = (payload as Record<string, unknown>)[
+      options.publicKeyField
     ];
-    if (signerPublicJwk === null || typeof signerPublicJwk !== 'object') {
-      throw forbidden(`Missing ${options.jwkField} for sender binding.`);
+    if (typeof signerPublicKeyB64 !== 'string' || !signerPublicKeyB64) {
+      throw forbidden(`Missing ${options.publicKeyField} for sender binding.`);
     }
 
-    const signerKeyId = await ecPublicJwkThumbprintSha256(
-      slimEcPublicJwk(signerPublicJwk as JsonWebKey),
-    );
+    let signerKeyId: string;
+    try {
+      signerKeyId = mlDsaPublicKeyKeyId(
+        mlDsaPublicKeyFromBase64(signerPublicKeyB64),
+      );
+    } catch {
+      throw forbidden(`Invalid ${options.publicKeyField} for sender binding.`);
+    }
 
     if (signerKeyId !== authenticatedKeyId) {
       throw forbidden('Payload signer does not match authenticated keyId.');

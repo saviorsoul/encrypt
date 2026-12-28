@@ -17,8 +17,7 @@ export async function handleCreateMessage(
   const corePayloadJson = JSON.stringify({
     version: command.version,
     wrap: command.wrap,
-    senderPublicJwk: command.senderPublicJwk,
-    ephemeralPublicKey: command.ephemeralPublicKey,
+    senderMlDsaPublicKey: command.senderMlDsaPublicKey,
     encryptedContent: command.encryptedContent,
     senderSignature: command.senderSignature,
   });

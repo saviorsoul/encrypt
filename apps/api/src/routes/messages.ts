@@ -20,7 +20,7 @@ export function createMessagesRouter(): Router {
 
   router.post(
     '/messages',
-    requireAuthenticatedSigner({ jwkField: 'senderPublicJwk' }),
+    requireAuthenticatedSigner({ publicKeyField: 'senderMlDsaPublicKey' }),
     validateBody('createMessageRequest'),
     verifySignature('sender'),
     async (ctx) => {

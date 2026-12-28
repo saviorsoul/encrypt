@@ -12,21 +12,16 @@ vi.mock(
 );
 
 const senderPayload = JSON.stringify({
-  version: 1,
-  wrap: 'manifest-v1',
-  senderPublicJwk: {
-    kty: 'EC',
-    crv: 'P-256',
-    x: 'sender-x',
-    y: 'sender-y',
-  },
-  ephemeralPublicKey: { kty: 'EC', crv: 'P-256', x: 'e-x', y: 'e-y' },
+  version: 10,
+  wrap: 'mlkem768-hkdf-aes',
+  senderMlDsaPublicKey: 'sender-ml-dsa-public-key',
   encryptedContent: { iv: 'iv', ciphertext: 'cipher' },
   senderSignature: 'sig',
 });
 
 const manifestEntryJson = JSON.stringify({
   keyId: 'author-key-id',
+  kemCiphertext: 'kem-ciphertext',
   iv: 'iv',
   salt: 'salt',
   encryptedDek: 'dek',
@@ -56,7 +51,6 @@ describe('handleListAuthoredMessages', () => {
     const result = await handleListAuthoredMessages({
       authorKeyId: 'author-key-id',
       limit: 10,
-      sort: 'date',
       order: 'desc',
       before: '2026-06-01T00:00:00.000Z',
     });
@@ -79,6 +73,7 @@ describe('handleListAuthoredMessages', () => {
     expect(result.items[0]?.keyManifest).toEqual({
       'author-key-id': {
         keyId: 'author-key-id',
+        kemCiphertext: 'kem-ciphertext',
         iv: 'iv',
         salt: 'salt',
         encryptedDek: 'dek',

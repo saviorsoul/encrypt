@@ -11,8 +11,7 @@ type ManifestShareWire = {
   sharerSignature: string;
   version: number;
   wrap: string;
-  sharerPublicJwk: JsonWebKey;
-  ephemeralPublicKey: JsonWebKey;
+  sharerMlDsaPublicKey: string;
 };
 
 export async function handleCreateShare(
