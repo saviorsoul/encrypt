@@ -3,8 +3,8 @@
 | Field       | Value                      |
 | ----------- | -------------------------- |
 | **Status**  | Draft                      |
-| **Version** | 0.2 (normative algorithms) |
-| **Date**    | 2026-08-15                 |
+| **Version** | 0.3 (normative algorithms) |
+| **Date**    | 2026-12-28                 |
 | **Authors** | Artur Bańka                |
 
 ## Abstract
@@ -461,6 +461,15 @@ Each authorized recipient runs the same procedure against their own shard and re
 7. **Decrypt body**
    - `DEK = crypto.subtle.importKey('raw', rawDek, { name: 'AES-GCM', length: 256 }, …)` — re-create the `CryptoKey` handle from the unwrapped bytes.
    - Decrypt `encryptedContent` with `DEK` (§10.2.4) → UTF-8 plaintext.
+
+**Decrypt is offline and self-contained.** The procedure requires nothing beyond the message artifact and the recipient's own key material — no server, no directory, and no previously stored information about the sender. The sender's public JWK, the signature, and the `ephemeralPublicKey` used for ECDH all come from the signed core.
+
+Decrypt succeeds offline when two conditions hold:
+
+- The artifact includes the recipient's **shard** — their `keyManifest` entry carrying the wrapped DEK, salt, and IV. The core alone will **not** decrypt (§7.1).
+- The recipient holds their long-term ECDH private key.
+
+Note: offline, the recipient verifies the signature but not the sender's real-world identity; and at *encrypt* time the sender must already hold the recipient's public key (§10.3).
 
 ### 10.5 Share delivery — encrypt and decrypt
 
