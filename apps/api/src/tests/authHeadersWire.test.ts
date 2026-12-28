@@ -15,11 +15,11 @@ import {
   signAuthProof,
 } from '@encrypt/core/crypto/authProof';
 import {
-  ES256_SIGNATURE_BASE64_BODY_LENGTH,
-  ES256_SIGNATURE_BASE64_LENGTH,
-} from '@encrypt/core/constants/es256';
-import { slimEcPrivateJwk } from '@encrypt/core/crypto/jwkThumbprint';
-import { importUploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
+  ML_DSA_PUBLIC_KEY_BASE64_LENGTH,
+  ML_DSA_SIGNATURE_BASE64_MAX_LENGTH,
+} from '@encrypt/schemas';
+import { generateMlDsa65KeyPair } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
 import { bytesToBase64 } from '@encrypt/core/utils/bytes';
 import type { AuthHeadersWire } from '../schemas/common.js';
 import { getHeaderValidator } from '../lib/headerAjv.js';
@@ -37,24 +37,21 @@ const validate = getHeaderValidator('authHeadersWire');
 function validWire(overrides?: Partial<AuthHeadersWire>): AuthHeadersWire {
   return {
     keyId: 'A'.repeat(43),
-    publicKey: `${'A'.repeat(43)};${'B'.repeat(43)}`,
+    publicKey: `${'A'.repeat(ML_DSA_PUBLIC_KEY_BASE64_LENGTH - 1)}=`,
     timeSlot: 42,
     nonce: bytesToBase64(new Uint8Array(12).fill(0x41)),
-    signature: `${'A'.repeat(ES256_SIGNATURE_BASE64_BODY_LENGTH)}==`,
+    signature: 'A'.repeat(64),
     ...overrides,
   };
 }
 
-async function createTestMaterial() {
-  const keyPair = await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    true,
-    ['sign', 'verify'],
-  );
-  const privateJwk = slimEcPrivateJwk(
-    (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-  );
-  return importUploadedPrivateKeyMaterial(privateJwk);
+function createTestMaterial() {
+  const keyPair = generateMlDsa65KeyPair();
+  return {
+    keyId: mlDsaPublicKeyKeyId(keyPair.mlDsaPublicKey),
+    publicKey: keyPair.mlDsaPublicKey,
+    signingKey: keyPair.mlDsaPrivateKey,
+  };
 }
 
 function createAuthProbeApp(): Koa {
@@ -96,20 +93,23 @@ describe('authHeadersWire schema', () => {
     expect(validate(validWire({ keyId: `${'A'.repeat(42)}+` }))).toBe(false);
   });
 
-  it('rejects publicKey without fixed-width x;y coordinates', () => {
-    expect(validate(validWire({ publicKey: 'not-coordinates' }))).toBe(false);
+  it('rejects publicKey that is not fixed-width base64 ML-DSA', () => {
+    expect(validate(validWire({ publicKey: 'not-a-key' }))).toBe(false);
     expect(validate(validWire({ publicKey: 'a;b' }))).toBe(false);
     expect(
       validate(
-        validWire({
-          publicKey: `${'A'.repeat(43)};${'B'.repeat(42)}`,
-        }),
+        validWire({ publicKey: 'A'.repeat(ML_DSA_PUBLIC_KEY_BASE64_LENGTH - 1) }),
+      ),
+    ).toBe(false);
+    expect(
+      validate(
+        validWire({ publicKey: 'A'.repeat(ML_DSA_PUBLIC_KEY_BASE64_LENGTH + 1) }),
       ),
     ).toBe(false);
     expect(
       validate(
         validWire({
-          publicKey: `${'A'.repeat(43)}:${'B'.repeat(43)}`,
+          publicKey: `${'A'.repeat(43)};${'B'.repeat(43)}`,
         }),
       ),
     ).toBe(false);
@@ -131,20 +131,22 @@ describe('authHeadersWire schema', () => {
     expect(validate(validWire({ nonce: `${'A'.repeat(15)}-` }))).toBe(false);
   });
 
-  it('rejects signature with invalid ES256 wire form', () => {
-    expect(validate(validWire({ signature: 'short' }))).toBe(false);
+  it('rejects signature with invalid ML-DSA wire form', () => {
+    expect(validate(validWire({ signature: '' }))).toBe(false);
     expect(
       validate(
-        validWire({
-          signature: `${'_'.repeat(ES256_SIGNATURE_BASE64_BODY_LENGTH)}==`,
-        }),
+        validWire({ signature: 'A'.repeat(ML_DSA_SIGNATURE_BASE64_MAX_LENGTH + 1) }),
       ),
     ).toBe(false);
+    expect(validate(validWire({ signature: 'not-a-valid-signature' }))).toBe(
+      false,
+    );
+    expect(validate(validWire({ signature: 'A' }))).toBe(true);
     expect(
       validate(
-        validWire({ signature: 'A'.repeat(ES256_SIGNATURE_BASE64_LENGTH) }),
+        validWire({ signature: 'A'.repeat(ML_DSA_SIGNATURE_BASE64_MAX_LENGTH) }),
       ),
-    ).toBe(false);
+    ).toBe(true);
   });
 });
 
@@ -163,18 +165,18 @@ describe('authenticate header wire validation', () => {
   async function authorizedHeaders(
     overrides: Record<string, string> = {},
   ): Promise<Record<string, string>> {
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     const nonce = await mintNonce(material.keyId);
     const timeSlot = computeAuthTimeSlot();
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce },
       { method: 'GET', path: '/api/probe', query: null },
     );
     const proof = authHeadersToRecord({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
       timeSlot,
       nonce,
       signature,
@@ -218,7 +220,7 @@ describe('authenticate header wire validation', () => {
   it('rejects malformed publicKey wire before thumbprint verification', async () => {
     const app = createAuthProbeApp();
     const headers = await authorizedHeaders({
-      [AUTH_HEADER_PUBLIC_KEY]: 'not-valid-coordinates',
+      [AUTH_HEADER_PUBLIC_KEY]: 'not-valid-base64-key',
     });
 
     const response = await requestApp(app, {
@@ -250,7 +252,7 @@ describe('authenticate header wire validation', () => {
   it('rejects invalid signature wire before verifyAuthProof', async () => {
     const app = createAuthProbeApp();
     const headers = await authorizedHeaders({
-      [AUTH_HEADER_SIGNATURE]: 'not-a-valid-es256-signature',
+      [AUTH_HEADER_SIGNATURE]: 'not-a-valid-ml-dsa-signature',
     });
 
     const response = await requestApp(app, {
@@ -294,7 +296,7 @@ describe('authenticate header wire validation', () => {
 
   it('rejects oversize publicKey values within node header limits', async () => {
     const app = createAuthProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     const validPublicKey = formatAuthPublicKeyWire(material.publicKey);
     const headers = await authorizedHeaders({
       [AUTH_HEADER_PUBLIC_KEY]: `${validPublicKey}${'A'.repeat(256)}`,
@@ -307,5 +309,36 @@ describe('authenticate header wire validation', () => {
     });
 
     expect(response.status).toBe(401);
+  });
+
+  it('rejects a signature from a different key than X-Public-Key carries', async () => {
+    const app = createAuthProbeApp();
+    const signer = createTestMaterial();
+    const attacker = createTestMaterial();
+    const nonce = await mintNonce(signer.keyId);
+    const timeSlot = computeAuthTimeSlot();
+    const signature = await signAuthProof(
+      attacker.signingKey,
+      attacker.keyId,
+      { timeSlot, nonce },
+      { method: 'GET', path: '/api/probe', query: null },
+    );
+    const headers = authHeadersToRecord({
+      keyId: signer.keyId,
+      publicKey: formatAuthPublicKeyWire(signer.publicKey),
+      timeSlot,
+      nonce,
+      signature,
+    });
+
+    const response = await requestApp(app, {
+      method: 'GET',
+      path: '/api/probe',
+      headers,
+    });
+
+    expect(response.status).toBe(401);
+    const body: { error?: string } = JSON.parse(response.body);
+    expect(body.error).toMatch(/verification failed/i);
   });
 });

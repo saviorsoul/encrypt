@@ -11,8 +11,6 @@ import {
   parseAuthPublicKeyWire,
   verifyAuthProof,
 } from '@encrypt/core/crypto/authProof';
-import { slimEcPublicJwk } from '@encrypt/core/crypto/jwkThumbprint';
-import { ecPublicJwkFromCoords } from '@encrypt/core/crypto/ecPublicKey';
 import { consumeAndRotateAuthNonce } from '@/contexts/auth/index.js';
 import { unauthorized } from '@/lib/httpError.js';
 import { logger } from '@/lib/logger.js';
@@ -80,22 +78,21 @@ export function authenticate(): Middleware {
       );
     }
 
-    let publicKeyCoords;
+    let mlDsaPublicKey;
     try {
-      publicKeyCoords = parseAuthPublicKeyWire(wire.publicKey);
-      await assertAuthKeyIdMatchesPublicKey(wire.keyId, publicKeyCoords);
+      mlDsaPublicKey = parseAuthPublicKeyWire(wire.publicKey);
+      assertAuthKeyIdMatchesPublicKey(wire.keyId, mlDsaPublicKey);
     } catch (error) {
       const message =
         error instanceof Error ? error.message : 'Invalid public key.';
       throw unauthorized(message);
     }
 
-    const publicJwk = slimEcPublicJwk(ecPublicJwkFromCoords(publicKeyCoords));
     const request = buildAuthRequestDescriptorFromContext(ctx);
 
     try {
       await verifyAuthProof(
-        publicJwk,
+        mlDsaPublicKey,
         wire.keyId,
         { timeSlot: wire.timeSlot, nonce },
         wire.signature,
@@ -126,7 +123,7 @@ export function authenticate(): Middleware {
     }
 
     ctx.state.authenticatedKeyId = wire.keyId;
-    ctx.state.authenticatedPublicKey = publicKeyCoords;
+    ctx.state.authenticatedPublicKey = wire.publicKey;
     await next();
   };
 }
@@ -134,6 +131,6 @@ export function authenticate(): Middleware {
 declare module 'koa' {
   interface DefaultState {
     authenticatedKeyId?: string;
-    authenticatedPublicKey?: { x: string; y: string };
+    authenticatedPublicKey?: string;
   }
 }

@@ -11,10 +11,11 @@ import {
 import {
   authHeadersToRecord,
   computeAuthTimeSlot,
+  formatAuthPublicKeyWire,
   signAuthProof,
 } from '@encrypt/core/crypto/authProof';
-import { slimEcPrivateJwk } from '@encrypt/core/crypto/jwkThumbprint';
-import { importUploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
+import { generateMlDsa65KeyPair } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
 import { errorHandler } from '../middleware/errorHandler.js';
 import { authenticate } from '../middleware/authenticate.js';
 import { registeredApiUnlessPublic } from '../middleware/registeredApiUnlessPublic.js';
@@ -39,16 +40,13 @@ vi.mock('@/contexts/users/infrastructure/prismaUserRepository.js', () => ({
   userRepository: userRepoMocks,
 }));
 
-async function createTestMaterial() {
-  const keyPair = await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    true,
-    ['sign', 'verify'],
-  );
-  const privateJwk = slimEcPrivateJwk(
-    (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-  );
-  return importUploadedPrivateKeyMaterial(privateJwk);
+function createTestMaterial() {
+  const keyPair = generateMlDsa65KeyPair();
+  return {
+    keyId: mlDsaPublicKeyKeyId(keyPair.mlDsaPublicKey),
+    publicKey: keyPair.mlDsaPublicKey,
+    signingKey: keyPair.mlDsaPrivateKey,
+  };
 }
 
 function createRegisteredGateProbeApp(feedInvitationalOnly = true): Koa {
@@ -81,14 +79,14 @@ async function authorizedGet(
   const request = { method: 'GET', path, query: null };
   const timeSlot = computeAuthTimeSlot();
   const signature = await signAuthProof(
-    material.ecdsaSignPrivateKey,
+    material.signingKey,
     material.keyId,
     { timeSlot, nonce },
     request,
   );
   const proof = authHeadersToRecord({
     keyId: material.keyId,
-    publicKey: material.publicKey,
+    publicKey: formatAuthPublicKeyWire(material.publicKey),
     timeSlot,
     nonce,
     signature,
@@ -114,7 +112,7 @@ describe('registered user gate middleware', () => {
 
   it('returns 400 for authenticated but unregistered key on protected routes', async () => {
     const app = createRegisteredGateProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     userRepoMocks.findStatuses.mockResolvedValue(new Map());
     const nonce = await mintNonce(material.keyId);
 
@@ -126,7 +124,7 @@ describe('registered user gate middleware', () => {
 
   it('auto-registers authenticated key when feed is not invitational-only', async () => {
     const app = createRegisteredGateProbeApp(false);
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     userRepoMocks.registerIfAbsent.mockResolvedValue(undefined);
     const nonce = await mintNonce(material.keyId);
 
@@ -136,14 +134,14 @@ describe('registered user gate middleware', () => {
     expect(JSON.parse(response.body)).toEqual({ ok: true });
     expect(userRepoMocks.registerIfAbsent).toHaveBeenCalledWith({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
     });
     expect(userRepoMocks.findStatuses).not.toHaveBeenCalled();
   });
 
   it('returns 403 for authenticated but inactive key on protected routes', async () => {
     const app = createRegisteredGateProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     userRepoMocks.findStatuses.mockResolvedValue(
       new Map([[material.keyId, 'inactive']]),
     );
@@ -157,7 +155,7 @@ describe('registered user gate middleware', () => {
 
   it('allows registered key through protected routes', async () => {
     const app = createRegisteredGateProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     userRepoMocks.findStatuses.mockResolvedValue(
       new Map([[material.keyId, 'active']]),
     );
@@ -171,7 +169,7 @@ describe('registered user gate middleware', () => {
 
   it('skips registration gate for invitation accept (auth-only)', async () => {
     const app = createRegisteredGateProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     userRepoMocks.findStatuses.mockResolvedValue(new Map());
     const nonce = await mintNonce(material.keyId);
 
@@ -184,14 +182,14 @@ describe('registered user gate middleware', () => {
       body: {},
     };
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce },
       request,
     );
     const proof = authHeadersToRecord({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
       timeSlot,
       nonce,
       signature,
@@ -217,7 +215,7 @@ describe('registered user gate middleware', () => {
 
   it('requires a registered user for account erase', async () => {
     const app = createRegisteredGateProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     userRepoMocks.findStatuses.mockResolvedValue(new Map());
     const nonce = await mintNonce(material.keyId);
 
@@ -230,14 +228,14 @@ describe('registered user gate middleware', () => {
       body: {},
     };
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce },
       request,
     );
     const proof = authHeadersToRecord({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
       timeSlot,
       nonce,
       signature,

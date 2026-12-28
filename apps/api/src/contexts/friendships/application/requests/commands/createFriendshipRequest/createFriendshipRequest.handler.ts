@@ -15,7 +15,7 @@ import { readConfig } from '@/config.js';
 
 export type CreateFriendshipRequestCommand = {
   requesterKeyId: string;
-  requesterPublicKey: { x: string; y: string };
+  requesterPublicKey: string;
   targetKeyId: string;
   invitationToken: string;
 };

@@ -1,7 +1,4 @@
-import type {
-  AuthPublicKeyCoords,
-  AuthRequestDescriptor,
-} from '../crypto/authProof.ts';
+import type { AuthRequestDescriptor } from '../crypto/authProof.ts';
 import {
   authSignableIncludesBodyHash,
   buildAuthSignable,
@@ -24,7 +21,7 @@ import type { UploadedPrivateKeyMaterial } from '../crypto/privateKeyMaterial.ts
 
 export type ExternalFeedApiAuthSigner = {
   getKeyId: () => string | null;
-  getPublicKey: () => AuthPublicKeyCoords | null;
+  getPublicKey: () => string | null;
   requestBridgeOracle: <T>(
     op: FeedLabBridgeOracleOp,
     payload: unknown,

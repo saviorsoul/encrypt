@@ -1,12 +1,12 @@
 import { friendshipRepository } from '@/contexts/friendships/infrastructure/prismaFriendshipRepository.js';
 import { userRepository } from '@/contexts/users/infrastructure/prismaUserRepository.js';
 
-type EcPublicKeyJson = { x: string; y: string };
+type LegacyEcPublicKeyJson = { x: string; y: string };
 
 /** Register keyId in users when it has at least one friendship and is not yet registered. */
 export async function ensureRegisteredAfterFriendship(
   keyId: string,
-  publicKey: EcPublicKeyJson,
+  publicKey: LegacyEcPublicKeyJson | string,
 ): Promise<void> {
   if (!(await friendshipRepository.hasFriends(keyId))) {
     return;
@@ -16,9 +16,9 @@ export async function ensureRegisteredAfterFriendship(
 
 export async function ensureRegisteredAfterFriendshipPair(
   keyIdA: string,
-  publicKeyA: EcPublicKeyJson,
+  publicKeyA: LegacyEcPublicKeyJson | string,
   keyIdB: string,
-  publicKeyB: EcPublicKeyJson,
+  publicKeyB: LegacyEcPublicKeyJson | string,
 ): Promise<void> {
   await ensureRegisteredAfterFriendship(keyIdA, publicKeyA);
   await ensureRegisteredAfterFriendship(keyIdB, publicKeyB);

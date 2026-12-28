@@ -2,10 +2,7 @@ import {
   FEED_BRIDGE_RESULT_STORAGE_PREFIX,
   MAX_FEED_BRIDGE_PAYLOAD_LENGTH,
 } from '../constants/feedLabBridge.ts';
-import type {
-  AuthPublicKeyCoords,
-  AuthRequestDescriptor,
-} from '../crypto/authProof.ts';
+import type { AuthRequestDescriptor } from '../crypto/authProof.ts';
 import { bytesToBase64Url } from '../utils/bytes.ts';
 import type { FeedBridgeEncryptedStorageRecord } from './feedLabBridgeSessionCrypto.ts';
 
@@ -15,7 +12,7 @@ export type FeedLabBridgeOracleOp = 'ecdh-agree' | 'ecdsa-sign' | 'op-quick';
 export type FeedLabBridgePairing = {
   sessionId: string;
   keyId: string;
-  publicKey: AuthPublicKeyCoords;
+  publicKey: string;
   origin: string;
   bridgeSessionKeyId: string;
   bridgeSessionPublicJwk: JsonWebKey;

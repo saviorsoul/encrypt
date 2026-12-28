@@ -1,4 +1,4 @@
-export const AUTH_SIGNABLE_VERSION = 2;
+export const AUTH_SIGNABLE_VERSION = 3;
 export const AUTH_TIME_SLOT_SECONDS = 30;
 /** Accepted client slots: serverSlot ± AUTH_TIME_SLOT_SKEW */
 export const AUTH_TIME_SLOT_SKEW = 1;

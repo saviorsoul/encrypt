@@ -35,7 +35,7 @@ describe('handleCreateFriendInvitation', () => {
 
     const result = await handleCreateFriendInvitation({
       inviterKeyId: 'inviter-key',
-      inviterPublicKey: { x: '1', y: '2' },
+      inviterPublicKey: 'inviter-public-key',
     });
 
     expect(invitationRepoMocks.createInvitation).toHaveBeenCalledWith(
@@ -50,7 +50,7 @@ describe('handleCreateFriendInvitation', () => {
     await expect(
       handleCreateFriendInvitation({
         inviterKeyId: 'inviter-key',
-        inviterPublicKey: { x: '1', y: '2' },
+        inviterPublicKey: 'inviter-public-key',
       }),
     ).rejects.toThrow('You must be registered before sending invitations.');
 

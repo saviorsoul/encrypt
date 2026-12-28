@@ -59,7 +59,7 @@ describe('handleAcceptFriendInvitation', () => {
     const result = await handleAcceptFriendInvitation({
       token: '550e8400-e29b-41d4-a716-446655440000',
       inviteeKeyId: 'invitee-key',
-      inviteePublicKey: { x: 'ix', y: 'iy' },
+      inviteePublicKey: 'invitee-public-key',
     });
 
     expect(result).toEqual({ status: 'alreadyFriends' });
@@ -89,7 +89,7 @@ describe('handleAcceptFriendInvitation', () => {
     const result = await handleAcceptFriendInvitation({
       token: '550e8400-e29b-41d4-a716-446655440000',
       inviteeKeyId: 'invitee-key',
-      inviteePublicKey: { x: 'ix', y: 'iy' },
+      inviteePublicKey: 'invitee-public-key',
     });
 
     expect(result).toEqual({ status: 'accepted' });
@@ -109,7 +109,7 @@ describe('handleAcceptFriendInvitation', () => {
       handleAcceptFriendInvitation({
         token: '550e8400-e29b-41d4-a716-446655440000',
         inviteeKeyId: 'invitee-key',
-        inviteePublicKey: { x: 'ix', y: 'iy' },
+        inviteePublicKey: 'invitee-public-key',
       }),
     ).rejects.toMatchObject({
       status: 410,

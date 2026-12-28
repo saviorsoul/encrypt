@@ -18,9 +18,9 @@ import {
   formatAuthPublicKeyWire,
   signAuthProof,
 } from '@encrypt/core/crypto/authProof';
-import { slimEcPrivateJwk } from '@encrypt/core/crypto/jwkThumbprint';
 import { bytesToBase64 } from '@encrypt/core/utils/bytes';
-import { importUploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
+import { generateMlDsa65KeyPair } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
 import { getValidator } from '../lib/ajv.js';
 import type { AuthChallengeResponse } from '../schemas/common.js';
 import { createApp } from '../app.js';
@@ -54,16 +54,13 @@ async function postChallenge(
   return parseChallengeBody(response.body);
 }
 
-async function createTestMaterial() {
-  const keyPair = await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    true,
-    ['sign', 'verify'],
-  );
-  const privateJwk = slimEcPrivateJwk(
-    (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-  );
-  return importUploadedPrivateKeyMaterial(privateJwk);
+function createTestMaterial() {
+  const keyPair = generateMlDsa65KeyPair();
+  return {
+    keyId: mlDsaPublicKeyKeyId(keyPair.mlDsaPublicKey),
+    publicKey: keyPair.mlDsaPublicKey,
+    signingKey: keyPair.mlDsaPrivateKey,
+  };
 }
 
 function createAuthProbeApp(): Koa {
@@ -87,7 +84,7 @@ describe('auth challenge and nonce rotation', () => {
   it('bootstraps via challenge and rotates X-Next-Nonce', async () => {
     setAuthNonceStoreForTests(createMemoryAuthNonceStore());
     const app = createAuthProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
 
     const challengeBody = await postChallenge(app, material.keyId);
     expect(challengeBody.nonce).toBeTruthy();
@@ -100,14 +97,14 @@ describe('auth challenge and nonce rotation', () => {
     };
     const timeSlot = computeAuthTimeSlot();
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce: challengeBody.nonce },
       request,
     );
     const proof = authHeadersToRecord({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
       timeSlot,
       nonce: challengeBody.nonce,
       signature,
@@ -136,14 +133,14 @@ describe('auth challenge and nonce rotation', () => {
     expect(nextNonceExpiresAt).toBeGreaterThan(Date.now());
 
     const secondSignature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce: nextNonce! },
       request,
     );
     const secondProof = authHeadersToRecord({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
       timeSlot,
       nonce: nextNonce!,
       signature: secondSignature,
@@ -173,7 +170,7 @@ describe('auth challenge and nonce rotation', () => {
   it('rejects replay of a consumed nonce', async () => {
     setAuthNonceStoreForTests(createMemoryAuthNonceStore());
     const app = createAuthProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     const store = createMemoryAuthNonceStore();
     setAuthNonceStoreForTests(store);
     const minted = await store.mint(material.keyId);
@@ -185,14 +182,14 @@ describe('auth challenge and nonce rotation', () => {
     };
     const timeSlot = computeAuthTimeSlot();
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce: minted.nonce },
       request,
     );
     const proof = authHeadersToRecord({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
       timeSlot,
       nonce: minted.nonce,
       signature,
@@ -230,10 +227,10 @@ describe('auth challenge and nonce rotation', () => {
   it('rejects auth when X-Key-Id does not match X-Public-Key thumbprint', async () => {
     setAuthNonceStoreForTests(createMemoryAuthNonceStore());
     const app = createAuthProbeApp();
-    const [materialA, materialB] = await Promise.all([
+    const [materialA, materialB] = [
       createTestMaterial(),
       createTestMaterial(),
-    ]);
+    ];
     const store = createMemoryAuthNonceStore();
     setAuthNonceStoreForTests(store);
     const minted = await store.mint(materialA.keyId);
@@ -245,14 +242,14 @@ describe('auth challenge and nonce rotation', () => {
     };
     const timeSlot = computeAuthTimeSlot();
     const signature = await signAuthProof(
-      materialA.ecdsaSignPrivateKey,
+      materialA.signingKey,
       materialA.keyId,
       { timeSlot, nonce: minted.nonce },
       request,
     );
     const proof = authHeadersToRecord({
       keyId: materialA.keyId,
-      publicKey: materialA.publicKey,
+      publicKey: formatAuthPublicKeyWire(materialA.publicKey),
       timeSlot,
       nonce: minted.nonce,
       signature,
@@ -277,7 +274,7 @@ describe('auth challenge and nonce rotation', () => {
 
   it('exposes challenge on the full app router', async () => {
     setAuthNonceStoreForTests(createMemoryAuthNonceStore());
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     const body = await postChallenge(createApp(), material.keyId);
     expect(body.expiresAt).toBeGreaterThan(Date.now());
   });
@@ -299,7 +296,7 @@ describe('auth challenge and nonce rotation', () => {
       method: 'POST',
       path: '/api/auth/challenge',
       headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ keyId: 'not-a-jwk-thumbprint' }),
+      body: JSON.stringify({ keyId: 'not-a-thumbprint' }),
     });
     expect(response.status).toBe(400);
   });
@@ -307,7 +304,7 @@ describe('auth challenge and nonce rotation', () => {
   it('reuses an existing nonce on repeated challenge requests', async () => {
     setAuthNonceStoreForTests(createMemoryAuthNonceStore());
     const app = createAuthProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
 
     const firstBody = await postChallenge(app, material.keyId);
     const secondBody = await postChallenge(app, material.keyId);
@@ -322,14 +319,14 @@ describe('auth challenge and nonce rotation', () => {
     };
     const timeSlot = computeAuthTimeSlot();
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce: firstBody.nonce },
       request,
     );
     const proof = authHeadersToRecord({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
       timeSlot,
       nonce: firstBody.nonce,
       signature,
@@ -354,7 +351,7 @@ describe('auth challenge and nonce rotation', () => {
     vi.useFakeTimers();
     setAuthNonceStoreForTests(createMemoryAuthNonceStore());
     const app = createAuthProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
 
     const firstBody = await postChallenge(app, material.keyId);
 
@@ -374,14 +371,14 @@ describe('auth challenge and nonce rotation', () => {
     };
     const timeSlot = computeAuthTimeSlot();
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce: secondBody.nonce },
       request,
     );
     const proof = authHeadersToRecord({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
       timeSlot,
       nonce: secondBody.nonce,
       signature,
@@ -406,7 +403,7 @@ describe('auth challenge and nonce rotation', () => {
   it('rejects auth with a legacy UUID nonce header', async () => {
     setAuthNonceStoreForTests(createMemoryAuthNonceStore());
     const app = createAuthProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     const request = {
       method: 'GET',
       path: '/api/probe',
@@ -414,7 +411,7 @@ describe('auth challenge and nonce rotation', () => {
     };
     const timeSlot = computeAuthTimeSlot();
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       {
         timeSlot,
@@ -424,7 +421,7 @@ describe('auth challenge and nonce rotation', () => {
     );
     const proof = authHeadersToRecord({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
       timeSlot,
       nonce: bytesToBase64(new Uint8Array(12).fill(0x33)),
       signature,
@@ -448,7 +445,7 @@ describe('auth challenge and nonce rotation', () => {
   it('returns 401 with X-Next-Nonce when no pending nonce exists', async () => {
     setAuthNonceStoreForTests(createMemoryAuthNonceStore());
     const app = createAuthProbeApp();
-    const material = await createTestMaterial();
+    const material = createTestMaterial();
     const request = {
       method: 'GET',
       path: '/api/probe',
@@ -457,14 +454,14 @@ describe('auth challenge and nonce rotation', () => {
     const timeSlot = computeAuthTimeSlot();
     const nonce = bytesToBase64(new Uint8Array(12).fill(0x44));
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce },
       request,
     );
     const proof = authHeadersToRecord({
       keyId: material.keyId,
-      publicKey: material.publicKey,
+      publicKey: formatAuthPublicKeyWire(material.publicKey),
       timeSlot,
       nonce,
       signature,

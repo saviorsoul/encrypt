@@ -1,9 +1,4 @@
 import { describe, expect, it } from 'vitest';
-import {
-  slimEcPrivateJwk,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/jwkThumbprint';
-import { importUploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
 import { bytesToBase64, base64ToBytes } from '@encrypt/core/utils/bytes';
 import {
   AUTH_NONCE_BYTES,
@@ -11,13 +6,17 @@ import {
   AUTH_TIME_SLOT_SECONDS,
   AUTH_TIME_SLOT_SKEW,
 } from '@encrypt/core/constants/auth';
+import { generateMlDsa65KeyPair } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
 import {
   assertAuthKeyIdMatchesPublicKey,
   buildAuthRequestDescriptorFromParts,
   buildAuthSignable,
   computeAuthTimeSlot,
+  formatAuthPublicKeyWire,
   isAuthTimeSlotAccepted,
   parseAuthNonceHeader,
+  parseAuthPublicKeyWire,
   parseAuthRequestUrl,
   parseAuthTimeSlotHeader,
   signAuthProof,
@@ -34,6 +33,15 @@ const INBOX_PATH = `${API_PATH}/inbox`;
 const FRIENDSHIPS_REQUEST_PATH = `${API_PATH}/friendships/request`;
 const TEST_NONCE = bytesToBase64(new Uint8Array(12).fill(0x11));
 const OTHER_NONCE = bytesToBase64(new Uint8Array(12).fill(0x22));
+
+function createTestMaterial() {
+  const keyPair = generateMlDsa65KeyPair();
+  return {
+    keyId: mlDsaPublicKeyKeyId(keyPair.mlDsaPublicKey),
+    publicKey: keyPair.mlDsaPublicKey,
+    signingKey: keyPair.mlDsaPrivateKey,
+  };
+}
 
 describe('authProof', () => {
   it('parseAuthRequestUrl accepts same-origin relative paths', () => {
@@ -63,15 +71,7 @@ describe('authProof', () => {
   });
 
   it('signs and verifies a request-bound auth proof', async () => {
-    const keyPair = await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
-    );
-    const privateJwk = slimEcPrivateJwk(
-      (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-    );
-    const material = await importUploadedPrivateKeyMaterial(privateJwk);
+    const material = createTestMaterial();
     const timeSlot = computeAuthTimeSlot();
     const request = {
       method: 'GET',
@@ -81,15 +81,14 @@ describe('authProof', () => {
     };
 
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce: TEST_NONCE },
       request,
     );
 
-    const publicJwk = slimEcPublicJwk(privateJwk);
     await verifyAuthProof(
-      publicJwk,
+      material.publicKey,
       material.keyId,
       { timeSlot, nonce: TEST_NONCE },
       signature,
@@ -98,15 +97,7 @@ describe('authProof', () => {
   });
 
   it('rejects proofs for a different route', async () => {
-    const keyPair = await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
-    );
-    const privateJwk = slimEcPrivateJwk(
-      (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-    );
-    const material = await importUploadedPrivateKeyMaterial(privateJwk);
+    const material = createTestMaterial();
     const timeSlot = computeAuthTimeSlot();
     const signedRequest = {
       method: 'GET',
@@ -120,16 +111,15 @@ describe('authProof', () => {
     };
 
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce: TEST_NONCE },
       signedRequest,
     );
 
-    const publicJwk = slimEcPublicJwk(privateJwk);
     await expect(
       verifyAuthProof(
-        publicJwk,
+        material.publicKey,
         material.keyId,
         { timeSlot, nonce: TEST_NONCE },
         signature,
@@ -139,15 +129,7 @@ describe('authProof', () => {
   });
 
   it('rejects proofs verified with a different nonce than signed', async () => {
-    const keyPair = await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
-    );
-    const privateJwk = slimEcPrivateJwk(
-      (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-    );
-    const material = await importUploadedPrivateKeyMaterial(privateJwk);
+    const material = createTestMaterial();
     const timeSlot = computeAuthTimeSlot();
     const request = {
       method: 'GET',
@@ -156,18 +138,45 @@ describe('authProof', () => {
     };
 
     const signature = await signAuthProof(
-      material.ecdsaSignPrivateKey,
+      material.signingKey,
       material.keyId,
       { timeSlot, nonce: TEST_NONCE },
       request,
     );
 
-    const publicJwk = slimEcPublicJwk(privateJwk);
     await expect(
       verifyAuthProof(
-        publicJwk,
+        material.publicKey,
         material.keyId,
         { timeSlot, nonce: OTHER_NONCE },
+        signature,
+        request,
+      ),
+    ).rejects.toThrow(/verification failed/i);
+  });
+
+  it('rejects proofs verified with a different public key than signed', async () => {
+    const signer = createTestMaterial();
+    const attacker = createTestMaterial();
+    const timeSlot = computeAuthTimeSlot();
+    const request = {
+      method: 'GET',
+      path: INBOX_PATH,
+      query: null,
+    };
+
+    const signature = await signAuthProof(
+      signer.signingKey,
+      signer.keyId,
+      { timeSlot, nonce: TEST_NONCE },
+      request,
+    );
+
+    await expect(
+      verifyAuthProof(
+        attacker.publicKey,
+        attacker.keyId,
+        { timeSlot, nonce: TEST_NONCE },
         signature,
         request,
       ),
@@ -226,18 +235,7 @@ describe('authProof', () => {
     });
 
     it('rejects proofs verified with a different timeSlot than signed', async () => {
-      const keyPair = await crypto.subtle.generateKey(
-        { name: 'ECDSA', namedCurve: 'P-256' },
-        true,
-        ['sign', 'verify'],
-      );
-      const privateJwk = slimEcPrivateJwk(
-        (await crypto.subtle.exportKey(
-          'jwk',
-          keyPair.privateKey,
-        )) as JsonWebKey,
-      );
-      const material = await importUploadedPrivateKeyMaterial(privateJwk);
+      const material = createTestMaterial();
       const signedSlot = 100;
       const request = {
         method: 'GET',
@@ -246,16 +244,15 @@ describe('authProof', () => {
       };
 
       const signature = await signAuthProof(
-        material.ecdsaSignPrivateKey,
+        material.signingKey,
         material.keyId,
         { timeSlot: signedSlot, nonce: TEST_NONCE },
         request,
       );
 
-      const publicJwk = slimEcPublicJwk(privateJwk);
       await expect(
         verifyAuthProof(
-          publicJwk,
+          material.publicKey,
           material.keyId,
           { timeSlot: signedSlot + 1, nonce: TEST_NONCE },
           signature,
@@ -280,24 +277,24 @@ describe('authProof', () => {
     });
   });
 
-  it('asserts keyId matches public key coordinates', async () => {
-    const keyPair = await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
-    );
-    const privateJwk = slimEcPrivateJwk(
-      (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-    );
-    const material = await importUploadedPrivateKeyMaterial(privateJwk);
+  it('asserts keyId matches the public key thumbprint', () => {
+    const material = createTestMaterial();
 
-    await expect(
+    expect(() =>
       assertAuthKeyIdMatchesPublicKey(material.keyId, material.publicKey),
-    ).resolves.toBeUndefined();
+    ).not.toThrow();
 
-    await expect(
+    expect(() =>
       assertAuthKeyIdMatchesPublicKey('wrong-key-id', material.publicKey),
-    ).rejects.toThrow(/thumbprint/i);
+    ).toThrow(/thumbprint/i);
+  });
+
+  it('round-trips the X-Public-Key wire form (base64 ML-DSA public key)', () => {
+    const material = createTestMaterial();
+    const wire = formatAuthPublicKeyWire(material.publicKey);
+    expect(parseAuthPublicKeyWire(wire)).toEqual(material.publicKey);
+    expect(() => parseAuthPublicKeyWire('A'.repeat(100))).toThrow();
+    expect(() => parseAuthPublicKeyWire('not-a-key;coords')).toThrow();
   });
 
   it('builds GET signable bodies without bodyHash', async () => {
@@ -323,6 +320,10 @@ describe('authProof', () => {
     expect(AUTH_TIME_SLOT_SECONDS).toBe(30);
   });
 
+  it('pins the auth signable version to v3 (ML-DSA)', () => {
+    expect(AUTH_SIGNABLE_VERSION).toBe(3);
+  });
+
   it('builds POST signable bodies with bodyHash', async () => {
     const signable = await buildAuthSignable(
       'kid-1',
@@ -331,7 +332,7 @@ describe('authProof', () => {
         method: 'POST',
         path: INBOX_PATH,
         query: null,
-        body: { publicKey: { x: '1', y: '2' } },
+        body: { targetKeyId: 'other' },
       },
     );
     expect(signable.v).toBe(AUTH_SIGNABLE_VERSION);

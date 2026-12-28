@@ -1,9 +1,16 @@
 import { bytesToBase64, base64ToBytes } from '../utils/bytes.ts';
 import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from './jwkThumbprint.ts';
-import { ecPublicJwkFromCoords } from './ecPublicKey.ts';
+  mlDsaPublicKeyFromBase64,
+  mlDsaPublicKeyToBase64,
+  type MlDsaPrivateKey,
+  type MlDsaPublicKey,
+} from './pq/pqMlDsa.ts';
+import { mlDsaPublicKeyKeyId } from './pq/pqIdentity.ts';
+import {
+  signCanonicalBodyWithMlDsa,
+  verifyCanonicalSignatureWithMlDsa,
+  serializeForSigning,
+} from './manifestSign.ts';
 import {
   AUTH_HEADER_KEY_ID,
   AUTH_HEADER_NONCE,
@@ -15,42 +22,20 @@ import {
   AUTH_TIME_SLOT_SECONDS,
   AUTH_TIME_SLOT_SKEW,
 } from '../constants/auth.ts';
-import {
-  signCanonicalBody,
-  serializeForSigning,
-  verifyCanonicalSignature,
-} from './manifestSign.ts';
 
-export type AuthPublicKeyCoords = { x: string; y: string };
-
-/** Wire form for `X-Public-Key` header (`x;y`, same convention as user registration). */
-export function formatAuthPublicKeyWire(
-  publicKey: AuthPublicKeyCoords,
-): string {
-  return `${publicKey.x};${publicKey.y}`;
+export function formatAuthPublicKeyWire(publicKey: MlDsaPublicKey): string {
+  return mlDsaPublicKeyToBase64(publicKey);
 }
 
-export function parseAuthPublicKeyWire(wire: string): AuthPublicKeyCoords {
-  const semicolon = wire.indexOf(';');
-  if (semicolon <= 0) {
-    throw new Error('X-Public-Key must be x;y coordinates.');
-  }
-  const x = wire.slice(0, semicolon).trim();
-  const y = wire.slice(semicolon + 1).trim();
-  if (!x || !y) {
-    throw new Error('X-Public-Key must be x;y coordinates.');
-  }
-  return { x, y };
+export function parseAuthPublicKeyWire(wire: string): MlDsaPublicKey {
+  return mlDsaPublicKeyFromBase64(wire);
 }
 
-export async function assertAuthKeyIdMatchesPublicKey(
+export function assertAuthKeyIdMatchesPublicKey(
   keyId: string,
-  publicKey: AuthPublicKeyCoords,
-): Promise<void> {
-  const expectedKeyId = await ecPublicJwkThumbprintSha256(
-    slimEcPublicJwk(ecPublicJwkFromCoords(publicKey)),
-  );
-  if (keyId !== expectedKeyId) {
+  publicKey: MlDsaPublicKey,
+): void {
+  if (keyId !== mlDsaPublicKeyKeyId(publicKey)) {
     throw new Error('keyId does not match X-Public-Key thumbprint.');
   }
 }
@@ -290,25 +275,25 @@ export function generateAuthNonce(): string {
 }
 
 export async function signAuthProof(
-  signingPrivateKey: CryptoKey,
+  signingPrivateKey: MlDsaPrivateKey,
   keyId: string,
   proof: AuthProofContext,
   request: AuthRequestDescriptor,
 ): Promise<string> {
   const signable = await buildAuthSignable(keyId, proof, request);
-  return signCanonicalBody(signingPrivateKey, signable);
+  return signCanonicalBodyWithMlDsa(signingPrivateKey, signable);
 }
 
 export async function verifyAuthProof(
-  publicJwk: JsonWebKey,
+  publicKey: MlDsaPublicKey,
   keyId: string,
   proof: AuthProofContext,
   signature: string,
   request: AuthRequestDescriptor,
 ): Promise<void> {
   const signable = await buildAuthSignable(keyId, proof, request);
-  await verifyCanonicalSignature(
-    publicJwk,
+  verifyCanonicalSignatureWithMlDsa(
+    publicKey,
     signature,
     signable,
     'API authentication signature verification failed.',
@@ -317,7 +302,7 @@ export async function verifyAuthProof(
 
 export type AuthRequestHeaders = {
   keyId: string;
-  publicKey: AuthPublicKeyCoords;
+  publicKey: string;
   timeSlot: number;
   nonce: string;
   signature: string;
@@ -342,7 +327,7 @@ export function authHeadersToRecord(
 ): Record<string, string> {
   return {
     [AUTH_HEADER_KEY_ID]: headers.keyId,
-    [AUTH_HEADER_PUBLIC_KEY]: formatAuthPublicKeyWire(headers.publicKey),
+    [AUTH_HEADER_PUBLIC_KEY]: headers.publicKey,
     [AUTH_HEADER_TIME_SLOT]: String(headers.timeSlot),
     [AUTH_HEADER_NONCE]: headers.nonce,
     [AUTH_HEADER_SIGNATURE]: headers.signature,

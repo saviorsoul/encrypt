@@ -32,8 +32,8 @@ function readAuthenticatedKeyId(ctx: {
 }
 
 function readAuthenticatedPublicKey(ctx: {
-  state: { authenticatedPublicKey?: { x: string; y: string } };
-}): { x: string; y: string } {
+  state: { authenticatedPublicKey?: string };
+}): string {
   const publicKey = ctx.state.authenticatedPublicKey;
   if (!publicKey) {
     throw unauthorized('Authentication is required.');

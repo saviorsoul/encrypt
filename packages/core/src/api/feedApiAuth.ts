@@ -10,6 +10,7 @@ import {
   parseAuthNonceHeader,
   authHeadersToRecord,
   computeAuthTimeSlot,
+  formatAuthPublicKeyWire,
   signAuthProof,
   type AuthRequestDescriptor,
   type AuthRequestHeaders,
@@ -415,14 +416,14 @@ export async function buildAuthHeadersFromMaterial(
   timeSlot = computeAuthTimeSlot(),
 ): Promise<AuthRequestHeaders> {
   const signature = await signAuthProof(
-    material.ecdsaSignPrivateKey,
+    material.mlDsaSignPrivateKey,
     material.keyId,
     { timeSlot, nonce },
     request,
   );
   return {
     keyId: material.keyId,
-    publicKey: material.publicKey,
+    publicKey: formatAuthPublicKeyWire(material.senderPublicKey),
     timeSlot,
     nonce,
     signature,
