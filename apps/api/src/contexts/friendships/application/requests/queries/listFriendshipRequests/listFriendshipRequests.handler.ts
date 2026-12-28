@@ -8,7 +8,7 @@ export type ListFriendshipRequestsQuery = {
 
 function withCounterpartyPublicKeys(
   requests: SerializedFriendshipRequest[],
-  publicKeyByKeyId: Map<string, { x: string; y: string }>,
+  publicKeyByKeyId: Map<string, string>,
   counterpartyKeyId: (request: SerializedFriendshipRequest) => string,
 ) {
   return requests.flatMap((request) => {

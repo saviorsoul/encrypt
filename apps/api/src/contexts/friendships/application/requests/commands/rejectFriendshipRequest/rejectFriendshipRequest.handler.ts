@@ -6,7 +6,6 @@ import { friendshipRepository } from '@/contexts/friendships/infrastructure/pris
 export type RejectFriendshipRequestCommand = {
   requesterKeyId: string;
   targetKeyId: string;
-  targetPublicKey: string;
 };
 
 export async function handleRejectFriendshipRequest(

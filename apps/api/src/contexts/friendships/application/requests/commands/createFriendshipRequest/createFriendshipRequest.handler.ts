@@ -1,7 +1,4 @@
-import {
-  assertUsersRegistered,
-  userRepository,
-} from '@/contexts/users/index.js';
+import { assertUsersRegistered } from '@/contexts/users/index.js';
 import { badRequest } from '@/lib/httpError.js';
 import { FRIENDSHIP_REQUEST_PENDING } from '@/contexts/friendships/domain/constants.js';
 import {
@@ -9,13 +6,11 @@ import {
   assertNotAlreadyFriends,
   assertPendingInvitationForRequester,
 } from '@/contexts/friendships/application/services/friendshipAssertions.js';
-import { ensureRegisteredAfterFriendshipPair } from '@/contexts/users/index.js';
 import { friendshipRepository } from '@/contexts/friendships/infrastructure/prismaFriendshipRepository.js';
 import { readConfig } from '@/config.js';
 
 export type CreateFriendshipRequestCommand = {
   requesterKeyId: string;
-  requesterPublicKey: string;
   targetKeyId: string;
   invitationToken: string;
 };
@@ -23,8 +18,7 @@ export type CreateFriendshipRequestCommand = {
 export async function handleCreateFriendshipRequest(
   command: CreateFriendshipRequestCommand,
 ) {
-  const { requesterKeyId, requesterPublicKey, targetKeyId, invitationToken } =
-    command;
+  const { requesterKeyId, targetKeyId, invitationToken } = command;
 
   assertDistinctKeyIds(requesterKeyId, targetKeyId);
 
@@ -75,21 +69,6 @@ export async function handleCreateFriendshipRequest(
       requesterKeyId,
       reversePending.invitationToken,
       requesterKeyId,
-    );
-
-    const targetPublicKeys = await userRepository.findPublicKeysByKeyIds([
-      targetKeyId,
-    ]);
-    const targetPublicKey = targetPublicKeys.get(targetKeyId);
-    if (!targetPublicKey) {
-      throw badRequest('Target user is not registered.');
-    }
-
-    await ensureRegisteredAfterFriendshipPair(
-      requesterKeyId,
-      requesterPublicKey,
-      targetKeyId,
-      targetPublicKey,
     );
 
     return { status: 'accepted' as const };

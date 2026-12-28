@@ -1,5 +1,6 @@
 import {
   acceptFriendInvitationBodySchema,
+  accountKeysBodySchema,
   authChallengeRequestSchema,
   authChallengeResponseSchema,
   authoredMessagesQuerySchema,
@@ -17,7 +18,6 @@ import {
   markMessageHistorySharedBodySchema,
   muteFriendBodySchema,
   authoredMessagesQueryWireSchema,
-  registerUserRequestSchema,
   authHeadersWireSchema,
 } from './wire';
 
@@ -26,7 +26,7 @@ export const schemaDefinitions = {
   createShareBatchRequest: createShareBatchRequestSchema,
   createMessageRequest: createMessageRequestSchema,
   commentPayload: commentPayloadSchema,
-  registerUserRequest: registerUserRequestSchema,
+  accountKeysBody: accountKeysBodySchema,
   authChallengeRequest: authChallengeRequestSchema,
   authChallengeResponse: authChallengeResponseSchema,
   friendshipTargetBody: friendshipTargetBodySchema,

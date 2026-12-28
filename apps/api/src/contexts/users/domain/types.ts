@@ -1,6 +1,6 @@
-export type EcPublicKey = { x: string; y: string };
-
-export type RegisterUserInput = {
+export type RegisterKeysInput = {
   keyId: string;
-  publicKey: EcPublicKey | Record<string, unknown> | string;
+  mlDsaPublicKey: string;
+  mlKemPublicKey: string;
+  bindingCredential: string;
 };

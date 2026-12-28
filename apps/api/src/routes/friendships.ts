@@ -31,16 +31,6 @@ function readAuthenticatedKeyId(ctx: {
   return keyId;
 }
 
-function readAuthenticatedPublicKey(ctx: {
-  state: { authenticatedPublicKey?: string };
-}): string {
-  const publicKey = ctx.state.authenticatedPublicKey;
-  if (!publicKey) {
-    throw unauthorized('Authentication is required.');
-  }
-  return publicKey;
-}
-
 export function createFriendshipsRouter(): Router {
   const router = new Router({ prefix: API_PATH });
 
@@ -49,12 +39,10 @@ export function createFriendshipsRouter(): Router {
     validateBody('friendshipTargetBody'),
     async (ctx) => {
       const requesterKeyId = readAuthenticatedKeyId(ctx);
-      const requesterPublicKey = readAuthenticatedPublicKey(ctx);
       const { targetKeyId, invitationToken } = ctx.request
         .body as FriendshipTargetBody;
       const result = await handleCreateFriendshipRequest({
         requesterKeyId,
-        requesterPublicKey,
         targetKeyId,
         invitationToken,
       });
@@ -73,12 +61,10 @@ export function createFriendshipsRouter(): Router {
     validateBody('friendshipRequesterBody'),
     async (ctx) => {
       const targetKeyId = readAuthenticatedKeyId(ctx);
-      const targetPublicKey = readAuthenticatedPublicKey(ctx);
       const { requesterKeyId } = ctx.request.body as FriendshipRequesterBody;
       ctx.body = await handleAcceptFriendshipRequest({
         requesterKeyId,
         targetKeyId,
-        targetPublicKey,
       });
     },
   );
@@ -88,12 +74,10 @@ export function createFriendshipsRouter(): Router {
     validateBody('friendshipRequesterBody'),
     async (ctx) => {
       const targetKeyId = readAuthenticatedKeyId(ctx);
-      const targetPublicKey = readAuthenticatedPublicKey(ctx);
       const { requesterKeyId } = ctx.request.body as FriendshipRequesterBody;
       ctx.body = await handleRejectFriendshipRequest({
         requesterKeyId,
         targetKeyId,
-        targetPublicKey,
       });
     },
   );

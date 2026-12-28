@@ -1,4 +1,3 @@
-import type { EcPublicKey } from '@/contexts/users/index.js';
 import type { FriendshipMuteScope } from '@/contexts/friendships/domain/constants.js';
 import type { PrismaTx } from '@/lib/prisma.js';
 
@@ -22,7 +21,7 @@ export type SerializedFriendshipRequest = Omit<
 
 export type FriendshipWithPublicKey = {
   friendKeyId: string;
-  publicKey: EcPublicKey;
+  publicKey: string;
   createdAt: Date;
   invitationToken: string | null;
   messageHistorySharedAt: Date | null;

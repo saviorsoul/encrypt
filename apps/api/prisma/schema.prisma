@@ -8,10 +8,12 @@ datasource db {
 }
 
 model User {
-  keyId     String   @id
-  publicKey Json
-  status    String   @default("active")
-  createdAt DateTime @default(now()) @map("created_at")
+  keyId             String   @id
+  mlDsaPublicKey    String   @map("ml_dsa_public_key")
+  mlKemPublicKey    String   @map("ml_kem_public_key")
+  bindingCredential String   @map("binding_credential")
+  status            String   @default("active")
+  createdAt         DateTime @default(now()) @map("created_at")
 
   // Inverses of keyId relations on friendship tables. No DB FKs (Citus); Prisma-only.
   ownedFriendships           UserFriendship[]    @relation("FriendshipOwner")

@@ -35,6 +35,7 @@ An ADR captures **why** a decision was made, not only **what** was implemented. 
 | [0025](./0025-single-multi-key-private-key-file.md) | Single multi-key private key file (post-quantum login + encryption) | Accepted |
 | [0026](./0026-intentional-kem-key-rotation.md) | Intentional ML-KEM key rotation with bounded forward secrecy | Postponed |
 | [0027](./0027-hkdf-context-binding-for-ml-kem-kek-derivation.md) | Keep HKDF over the ML-KEM secret and bind KEK derivation to the wrap context | Accepted |
+| [0028](./0028-registration-via-key-upload.md) | Registration via key upload with client auto-registration | Accepted |
 
 ## When to write an ADR
 
