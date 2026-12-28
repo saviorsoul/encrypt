@@ -40,8 +40,8 @@ export type CommentPayloadBody = Record<string, unknown>;
 export type CreateMessageRequest = {
   version: number;
   wrap: string;
-  senderPublicJwk: Record<string, unknown>;
-  ephemeralPublicKey: Record<string, unknown>;
+  /** Sender ML-DSA-65 public key (standard Base64; v10, ADR 0024). */
+  senderMlDsaPublicKey: string;
   encryptedContent: Record<string, unknown>;
   senderSignature: string;
   keyManifest: Record<string, Record<string, unknown>>;

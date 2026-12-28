@@ -18,7 +18,12 @@ import {
   EC_P256_COORDS_WIRE_TEXT_LENGTH,
   EC_P256_COORDS_WIRE_TEXT_PATTERN,
 } from '@encrypt/core/crypto/ecPublicKey';
-import { JWK_THUMBPRINT_SHA256_BASE64URL_LENGTH } from '@encrypt/core/crypto/jwkThumbprint';
+import { ML_DSA_KEY_ID_BASE64URL_LENGTH } from '@encrypt/core/crypto/pq/pqIdentity';
+import {
+  ML_DSA_65_PUBLIC_KEY_BYTES,
+  ML_DSA_65_SIGNATURE_MAX_BYTES,
+} from '@encrypt/core/crypto/pq/pqMlDsa';
+import { ML_KEM_768_CIPHERTEXT_BYTES } from '@encrypt/core/crypto/pq/pqMlKem';
 import {
   ES256_SIGNATURE_BASE64_LENGTH,
   ES256_SIGNATURE_BASE64_PATTERN,
@@ -36,6 +41,41 @@ export const AUTH_NONCE_WIRE_LENGTH = Math.ceil((AUTH_NONCE_BYTES * 4) / 3);
 /** Standard base64 alphabet for a fixed-width 12-byte auth nonce. */
 export const AUTH_NONCE_WIRE_PATTERN = `^[A-Za-z0-9+/]{${AUTH_NONCE_WIRE_LENGTH}}$`;
 
+/**
+ * Standard base64 length for a fixed-width ML-DSA-65 public key (1952 B →
+ * 2604 chars, exactly one '=' pad since 1952 mod 3 = 2).
+ */
+export const ML_DSA_PUBLIC_KEY_BASE64_LENGTH =
+  4 * Math.ceil(ML_DSA_65_PUBLIC_KEY_BYTES / 3);
+
+/** Standard base64 pattern for a fixed-width ML-DSA-65 public key. */
+export const ML_DSA_PUBLIC_KEY_BASE64_PATTERN = `^[A-Za-z0-9+/]{${
+  ML_DSA_PUBLIC_KEY_BASE64_LENGTH - 1
+}}=$`;
+
+/**
+ * Max standard base64 length for an ML-DSA-65 signature (3309 B → 4412
+ * chars). ML-DSA signatures are variable length (FIPS 204), so only the
+ * upper bound is fixed on the wire.
+ */
+export const ML_DSA_SIGNATURE_BASE64_MAX_LENGTH =
+  4 * Math.ceil(ML_DSA_65_SIGNATURE_MAX_BYTES / 3);
+
+/** Base64 alphabet for a variable-length ML-DSA-65 signature (padding optional). */
+export const ML_DSA_SIGNATURE_BASE64_PATTERN = '^[A-Za-z0-9+/]+={0,2}$';
+
+/**
+ * Standard base64 length for an ML-KEM-768 encapsulation ciphertext
+ * (1088 B → 1452 chars, exactly one '=' pad since 1088 mod 3 = 2).
+ */
+export const ML_KEM_CIPHERTEXT_BASE64_LENGTH =
+  4 * Math.ceil(ML_KEM_768_CIPHERTEXT_BYTES / 3);
+
+/** Standard base64 pattern for an ML-KEM-768 encapsulation ciphertext. */
+export const ML_KEM_CIPHERTEXT_BASE64_PATTERN = `^[A-Za-z0-9+/]{${
+  ML_KEM_CIPHERTEXT_BASE64_LENGTH - 1
+}}=$`;
+
 /** `X-Public-Key` header: fixed-width P-256 `x;y` coordinates. */
 export const authPublicKeyWireProperty = {
   type: 'string',
@@ -51,11 +91,15 @@ export const authNonceWireProperty = {
   pattern: AUTH_NONCE_WIRE_PATTERN,
 } as const;
 
-/** RFC 7638 SHA-256 JWK thumbprint (base64url, no padding). */
+/**
+ * Sender key id — base64url SHA-256 thumbprint of the ML-DSA-65 public key
+ * (v10 identity addressing, ADR 0024; same 43-char base64url shape as the v9
+ * P-256 JWK thumbprint it replaces).
+ */
 export const keyIdProperty = {
   type: 'string',
-  minLength: JWK_THUMBPRINT_SHA256_BASE64URL_LENGTH,
-  maxLength: JWK_THUMBPRINT_SHA256_BASE64URL_LENGTH,
+  minLength: ML_DSA_KEY_ID_BASE64URL_LENGTH,
+  maxLength: ML_DSA_KEY_ID_BASE64URL_LENGTH,
   pattern: '^[A-Za-z0-9_-]+$',
 } as const;
 
@@ -65,6 +109,33 @@ export const es256SignatureProperty = {
   minLength: ES256_SIGNATURE_BASE64_LENGTH,
   maxLength: ES256_SIGNATURE_BASE64_LENGTH,
   pattern: ES256_SIGNATURE_BASE64_PATTERN,
+} as const;
+
+/** ML-DSA-65 public key as standard base64 (fixed width, FIPS 204). */
+export const mlDsaPublicKeyProperty = {
+  type: 'string',
+  minLength: ML_DSA_PUBLIC_KEY_BASE64_LENGTH,
+  maxLength: ML_DSA_PUBLIC_KEY_BASE64_LENGTH,
+  pattern: ML_DSA_PUBLIC_KEY_BASE64_PATTERN,
+} as const;
+
+/**
+ * ML-DSA-65 signature as standard base64 — variable length, capped at the
+ * FIPS 204 maximum (3309 B → 4412 chars).
+ */
+export const mlDsaSignatureProperty = {
+  type: 'string',
+  minLength: 1,
+  maxLength: ML_DSA_SIGNATURE_BASE64_MAX_LENGTH,
+  pattern: ML_DSA_SIGNATURE_BASE64_PATTERN,
+} as const;
+
+/** ML-KEM-768 encapsulation ciphertext as standard base64 (fixed width). */
+export const kemCiphertextProperty = {
+  type: 'string',
+  minLength: ML_KEM_CIPHERTEXT_BASE64_LENGTH,
+  maxLength: ML_KEM_CIPHERTEXT_BASE64_LENGTH,
+  pattern: ML_KEM_CIPHERTEXT_BASE64_PATTERN,
 } as const;
 
 export const authHeadersWireSchema = {
@@ -125,18 +196,16 @@ export const manifestCoreSchema = {
   required: [
     'version',
     'wrap',
-    'senderPublicJwk',
-    'ephemeralPublicKey',
+    'senderMlDsaPublicKey',
     'encryptedContent',
     'senderSignature',
   ],
   properties: {
     version: { type: 'integer', const: MANIFEST_VERSION },
     wrap: { type: 'string', const: MANIFEST_WRAP },
-    senderPublicJwk: ecPublicJwkSchema,
-    ephemeralPublicKey: ecPublicJwkSchema,
+    senderMlDsaPublicKey: mlDsaPublicKeyProperty,
     encryptedContent: encryptedContentSchema,
-    senderSignature: es256SignatureProperty,
+    senderSignature: mlDsaSignatureProperty,
   },
 } as const;
 
@@ -147,8 +216,7 @@ export const manifestShareWireSchema = {
     'version',
     'wrap',
     'parentMessageId',
-    'sharerPublicJwk',
-    'ephemeralPublicKey',
+    'sharerMlDsaPublicKey',
     'sharerSignature',
   ],
   properties: {
@@ -159,19 +227,18 @@ export const manifestShareWireSchema = {
       minLength: 1,
       maxLength: 64,
     },
-    sharerPublicJwk: ecPublicJwkSchema,
-    ephemeralPublicKey: ecPublicJwkSchema,
-    sharerSignature: es256SignatureProperty,
+    sharerMlDsaPublicKey: mlDsaPublicKeyProperty,
+    sharerSignature: mlDsaSignatureProperty,
   },
 } as const;
 
 export const keyManifestRecipientSchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['keyId', 'iv', 'salt', 'encryptedDek'],
+  required: ['keyId', 'kemCiphertext', 'iv', 'salt', 'encryptedDek'],
   properties: {
     keyId: keyIdProperty,
-    publicKey: ecPublicJwkSchema,
+    kemCiphertext: kemCiphertextProperty,
     iv: {
       type: 'string',
       minLength: 1,
@@ -204,7 +271,7 @@ export const commentPayloadSchema = {
     'version',
     'wrap',
     'messageId',
-    'senderPublicJwk',
+    'senderMlDsaPublicKey',
     'salt',
     'encryptedContent',
     'senderSignature',
@@ -213,14 +280,14 @@ export const commentPayloadSchema = {
     version: { type: 'integer', const: COMMENT_VERSION },
     wrap: { type: 'string', const: COMMENT_WRAP },
     messageId: { type: 'string', format: 'uuid' },
-    senderPublicJwk: ecPublicJwkSchema,
+    senderMlDsaPublicKey: mlDsaPublicKeyProperty,
     salt: {
       type: 'string',
       minLength: 1,
       maxLength: MAX_BASE64_FIELD_LENGTH,
     },
     encryptedContent: encryptedContentSchema,
-    senderSignature: es256SignatureProperty,
+    senderSignature: mlDsaSignatureProperty,
   },
 } as const;
 
@@ -289,8 +356,7 @@ export const createMessageRequestSchema = {
   required: [
     'version',
     'wrap',
-    'senderPublicJwk',
-    'ephemeralPublicKey',
+    'senderMlDsaPublicKey',
     'encryptedContent',
     'senderSignature',
     'keyManifest',
@@ -298,10 +364,9 @@ export const createMessageRequestSchema = {
   properties: {
     version: { type: 'integer', const: MANIFEST_VERSION },
     wrap: { type: 'string', const: MANIFEST_WRAP },
-    senderPublicJwk: ecPublicJwkSchema,
-    ephemeralPublicKey: ecPublicJwkSchema,
+    senderMlDsaPublicKey: mlDsaPublicKeyProperty,
     encryptedContent: encryptedContentSchema,
-    senderSignature: es256SignatureProperty,
+    senderSignature: mlDsaSignatureProperty,
     keyManifest: keyManifestSchema,
     /** Feed copy exports include the source row id; stripped before create. */
     messageId: { type: 'string', format: 'uuid' },

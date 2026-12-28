@@ -2,7 +2,7 @@ import type { StoredShare } from '@encrypt/core/feed/types';
 import { getSenderKeyIdFromCorePayload } from '@encrypt/core/crypto/manifestDecrypt';
 import { prisma, type PrismaTx } from '@/lib/prisma.js';
 import { badRequest, notFound } from '@/lib/httpError.js';
-import { verifyManifestSignature } from '@/crypto/signatures.js';
+import { verifyManifestSignature } from '@encrypt/core/crypto/manifestSign';
 import type {
   CreateShareWriteInput,
   CreateShareWriteResult,
@@ -94,7 +94,7 @@ export const shareRepository: ShareRepository = {
         const senderKeyId = await getSenderKeyIdFromCorePayload(parentPayload);
         if (!senderKeyId) {
           throw badRequest(
-            'Parent message payload is missing senderPublicJwk.',
+            'Parent message payload is missing senderMlDsaPublicKey.',
           );
         }
 

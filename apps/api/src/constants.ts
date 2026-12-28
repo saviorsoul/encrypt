@@ -1,14 +1,17 @@
 /** Mirrors apps/encrypt/web MAX_IMPORT_JSON_FILE_BYTES — bodyParser jsonLimit. */
 export const MAX_BODY_BYTES = 5 * 1024 * 1024;
 
-export const MANIFEST_VERSION = 9 as const;
-export const MANIFEST_WRAP = 'ephemeral-sender-ecdhe-hkdf-aes' as const;
+export {
+  MANIFEST_VERSION,
+  MANIFEST_WRAP,
+} from '@encrypt/core/constants/manifest';
 
-export const MANIFEST_SHARE_VERSION = 1 as const;
-export const MANIFEST_SHARE_WRAP = 'manifest-share-v1' as const;
+export {
+  MANIFEST_SHARE_VERSION,
+  MANIFEST_SHARE_WRAP,
+} from '@encrypt/core/constants/manifestShare';
 
-export const COMMENT_VERSION = 1 as const;
-export const COMMENT_WRAP = 'message-bound-aes' as const;
+export { COMMENT_VERSION, COMMENT_WRAP } from '@encrypt/core/constants/comment';
 
 export {
   DEFAULT_INBOX_LIMIT,

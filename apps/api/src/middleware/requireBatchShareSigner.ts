@@ -1,9 +1,7 @@
 import type { Middleware } from 'koa';
-import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/jwkThumbprint';
-import { verifyManifestShareSignature } from '@/crypto/signatures.js';
+import { mlDsaPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
+import { verifyManifestShareSignature } from '@encrypt/core/crypto/manifestShare';
 import type { CreateShareBatchRequest } from '@/schemas/common.js';
 import { badRequest, forbidden, unauthorized } from '@/lib/httpError.js';
 
@@ -21,15 +19,20 @@ export function requireBatchShareSigner(): Middleware {
 
     for (const item of body.shares) {
       const share = item.share as {
-        sharerPublicJwk?: JsonWebKey;
+        sharerMlDsaPublicKey?: string;
       };
-      if (!share?.sharerPublicJwk) {
-        throw forbidden('Missing sharerPublicJwk for sender binding.');
+      if (!share?.sharerMlDsaPublicKey) {
+        throw forbidden('Missing sharerMlDsaPublicKey for sender binding.');
       }
 
-      const signerKeyId = await ecPublicJwkThumbprintSha256(
-        slimEcPublicJwk(share.sharerPublicJwk),
-      );
+      let signerKeyId: string;
+      try {
+        signerKeyId = mlDsaPublicKeyKeyId(
+          mlDsaPublicKeyFromBase64(share.sharerMlDsaPublicKey),
+        );
+      } catch {
+        throw forbidden('Invalid sharerMlDsaPublicKey for sender binding.');
+      }
       if (signerKeyId !== authenticatedKeyId) {
         throw forbidden('Payload signer does not match authenticated keyId.');
       }

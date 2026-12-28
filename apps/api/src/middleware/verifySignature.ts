@@ -1,9 +1,7 @@
 import type { Middleware } from 'koa';
-import {
-  verifyCommentSignature,
-  verifyManifestShareSignature,
-  verifyManifestSignature,
-} from '../crypto/signatures.js';
+import { verifyCommentSignature } from '@encrypt/core/crypto/commentCrypto';
+import { verifyManifestShareSignature } from '@encrypt/core/crypto/manifestShare';
+import { verifyManifestSignature } from '@encrypt/core/crypto/manifestSign';
 import { badRequest } from '../lib/httpError.js';
 
 export type SignatureType = 'sender' | 'sharer' | 'comment-sender';

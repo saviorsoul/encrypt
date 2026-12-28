@@ -19,7 +19,7 @@ export function createCommentsRouter(): Router {
 
   router.post(
     '/comments',
-    requireAuthenticatedSigner({ jwkField: 'senderPublicJwk' }),
+    requireAuthenticatedSigner({ publicKeyField: 'senderMlDsaPublicKey' }),
     validateBody('commentPayload'),
     verifySignature('comment-sender'),
     async (ctx) => {

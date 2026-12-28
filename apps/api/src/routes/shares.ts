@@ -36,7 +36,7 @@ export function createSharesRouter(): Router {
     '/shares',
     requireAuthenticatedSigner({
       bodyPath: 'share',
-      jwkField: 'sharerPublicJwk',
+      publicKeyField: 'sharerMlDsaPublicKey',
     }),
     validateBody('createShareRequest'),
     verifySignature('sharer', { bodyPath: 'share' }),

@@ -44,7 +44,13 @@ describe('getViewerReceivedAt', () => {
       viewerKeyId,
       (messageId, keyId) =>
         messageId === 'parent-1' && keyId === viewerKeyId
-          ? { keyId, iv: 'iv', salt: 'salt', encryptedDek: 'dek' }
+          ? {
+              keyId,
+              kemCiphertext: 'ct',
+              iv: 'iv',
+              salt: 'salt',
+              encryptedDek: 'dek',
+            }
           : null,
     );
 
@@ -69,12 +75,19 @@ describe('sortFeedMessages', () => {
     keyId: string,
   ): {
     keyId: string;
+    kemCiphertext: string;
     iv: string;
     salt: string;
     encryptedDek: string;
   } | null =>
     messageId === 'direct-1' && keyId === viewerKeyId
-      ? { keyId, iv: 'iv', salt: 'salt', encryptedDek: 'dek' }
+      ? {
+          keyId,
+          kemCiphertext: 'ct',
+          iv: 'iv',
+          salt: 'salt',
+          encryptedDek: 'dek',
+        }
       : null;
 
   it('sorts by original date descending', () => {

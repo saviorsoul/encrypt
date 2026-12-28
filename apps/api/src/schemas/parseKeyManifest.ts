@@ -38,19 +38,15 @@ export function parseKeyManifest(
 
     const payload: KeyManifestRecipientPayload = {
       keyId,
+      kemCiphertext: requireString(
+        entry.kemCiphertext,
+        'kemCiphertext',
+        mapKey,
+      ),
       iv: requireString(entry.iv, 'iv', mapKey),
       salt: requireString(entry.salt, 'salt', mapKey),
       encryptedDek: requireString(entry.encryptedDek, 'encryptedDek', mapKey),
     };
-
-    if (entry.publicKey !== undefined) {
-      if (typeof entry.publicKey !== 'object' || entry.publicKey === null) {
-        throw badRequest(
-          `keyManifest["${mapKey}"].publicKey must be a JWK object.`,
-        );
-      }
-      payload.publicKey = entry.publicKey as JsonWebKey;
-    }
 
     result[mapKey] = payload;
   }

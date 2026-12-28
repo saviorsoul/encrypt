@@ -3,6 +3,7 @@ import { filterKeyManifestToFriends } from '@/contexts/feed/application/messages
 
 const shard = {
   keyId: 'placeholder',
+  kemCiphertext: 'kem-ciphertext',
   iv: 'iv',
   salt: 'salt',
   encryptedDek: 'dek',

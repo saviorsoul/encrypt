@@ -27,6 +27,7 @@ vi.mock(
 
 const shard = {
   keyId: 'placeholder',
+  kemCiphertext: 'kem-ciphertext',
   iv: 'iv',
   salt: 'salt',
   encryptedDek: 'dek',
