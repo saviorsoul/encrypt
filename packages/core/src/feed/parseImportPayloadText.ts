@@ -57,12 +57,13 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function parseShareObject(
   value: Record<string, unknown>,
 ): ManifestShareWirePayload {
+  // Share v2 (ADR 0024): `sharerMlDsaPublicKey` replaces the v1
+  // `sharerPublicJwk` + `ephemeralPublicKey` pair.
   return {
     version: value.version as number,
     wrap: value.wrap as ManifestShareWirePayload['wrap'],
     parentMessageId: value.parentMessageId as string,
-    sharerPublicJwk: value.sharerPublicJwk as JsonWebKey,
-    ephemeralPublicKey: value.ephemeralPublicKey as JsonWebKey,
+    sharerMlDsaPublicKey: value.sharerMlDsaPublicKey as string,
     sharerSignature: value.sharerSignature as string,
   };
 }

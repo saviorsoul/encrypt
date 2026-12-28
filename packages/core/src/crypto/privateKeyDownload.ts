@@ -1,15 +1,12 @@
 import { saveTextFileWithConfirmation } from '../utils/downloadJson.ts';
 import { privateKeyDownloadFilename } from '../utils/privateKeyFilename.ts';
+import { generateMlDsa65KeyPair } from './pq/pqMlDsa.ts';
+import { generateMlKem768KeyPair } from './pq/pqMlKem.ts';
 import {
-  exportPublicKeyJwk,
-  generateExtractableEcdhKeyPair,
-  jwkWithoutKeyOps,
-} from './ecdhKeys.ts';
-import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPrivateJwk,
-  slimEcPublicJwk,
-} from './jwkThumbprint.ts';
+  createPrivateKeyEnvelope,
+  privateKeyEnvelopeToText,
+} from './pq/pqKeyEnvelope.ts';
+import { mlDsaPublicKeyKeyId } from './pq/pqIdentity.ts';
 
 export type PrivateKeyDownloadResult = {
   keyId: string;
@@ -17,6 +14,13 @@ export type PrivateKeyDownloadResult = {
   message: string;
 };
 
+/**
+ * Generate the user's v10 key pair (ML-DSA-65 + ML-KEM-768) and save it as an
+ * ADR 0025 private key envelope (`{username}-private-key.json`).
+ *
+ * Signature change vs v9: a P-256 ECDH JWK file is replaced by the
+ * multi-key envelope; `keyId` is the ML-DSA-65 public key thumbprint.
+ */
 export async function generatePrivateKeyDownloadFile(
   username: string,
 ): Promise<PrivateKeyDownloadResult> {
@@ -29,13 +33,14 @@ export async function generatePrivateKeyDownloadFile(
   let keyId = '';
 
   const saveResult = await saveTextFileWithConfirmation(filename, async () => {
-    const keyPair = await generateExtractableEcdhKeyPair();
-    const privateJwk = slimEcPrivateJwk(
-      (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-    );
-    const publicJwk = await exportPublicKeyJwk(keyPair);
-    keyId = await ecPublicJwkThumbprintSha256(slimEcPublicJwk(publicJwk));
-    return JSON.stringify(jwkWithoutKeyOps(privateJwk), null, 2);
+    const mlDsaKeyPair = generateMlDsa65KeyPair();
+    const mlKemKeyPair = generateMlKem768KeyPair();
+    keyId = mlDsaPublicKeyKeyId(mlDsaKeyPair.mlDsaPublicKey);
+    const envelope = createPrivateKeyEnvelope({
+      mlDsaPrivateKey: mlDsaKeyPair.mlDsaPrivateKey,
+      mlKemPrivateKey: mlKemKeyPair.mlKemPrivateKey,
+    });
+    return privateKeyEnvelopeToText(envelope);
   });
 
   return { keyId, ...saveResult };

@@ -1,5 +1,8 @@
-import type { KeyManifestMap, ManifestPayload } from '../types/manifest.ts';
-import { ecPublicJwkThumbprintSha256 } from './jwkThumbprint.ts';
+import type {
+  KeyManifestMap,
+  ManifestPayload,
+  ManifestSenderIdentity,
+} from '../types/manifest.ts';
 import type {
   ManifestShareSignableBody,
   ManifestShareWirePayload,
@@ -11,8 +14,6 @@ import {
 import {
   derivePerRecipientKek,
   encryptManifestWithPerRecipientKek,
-  exportCryptoKeyAsJwk,
-  generateManifestEphemeralAgreementKeyPair,
   recipientsIncludingSender,
   type ManifestRecipientKeys,
 } from './manifestEncrypt.ts';
@@ -23,10 +24,17 @@ import {
   parseEncryptedContentFromPayload,
 } from './manifestDecrypt.ts';
 import {
-  signCanonicalBody,
-  verifyCanonicalSignature,
+  signCanonicalBodyWithMlDsa,
+  verifyCanonicalSignatureWithMlDsa,
   verifyManifestSignature,
 } from './manifestSign.ts';
+import {
+  mlDsaPublicKeyFromBase64,
+  mlDsaPublicKeyToBase64,
+  type MlDsaPrivateKey,
+} from './pq/pqMlDsa.ts';
+import { mlDsaPublicKeyKeyId } from './pq/pqIdentity.ts';
+import type { MlKemPrivateKey } from './pq/pqMlKem.ts';
 import { parseManifestCorePayload } from './manifestStorage.ts';
 import { parseBaseJsonObjectOrThrow } from '../utils/validateBaseJsonText.ts';
 import type { ParentMessageAccess, KeyManifestLookup } from '../feed/access.ts';
@@ -70,12 +78,8 @@ export function validateManifestShareWirePayload(
     return `Only supported version is ${MANIFEST_SHARE_VERSION}, wrap: ${MANIFEST_SHARE_WRAP}.`;
   }
 
-  if (!payload.sharerPublicJwk) {
-    return 'Missing sharerPublicJwk in share payload.';
-  }
-
-  if (!payload.ephemeralPublicKey) {
-    return 'Missing ephemeralPublicKey in share payload.';
+  if (!payload.sharerMlDsaPublicKey) {
+    return 'Missing sharerMlDsaPublicKey in share payload.';
   }
 
   if (!payload.sharerSignature) {
@@ -89,6 +93,12 @@ export function validateManifestShareWirePayload(
   return null;
 }
 
+/**
+ * Share v2 signable body, in canonical signing order:
+ * `{ version, wrap, parentMessageId, sharerMlDsaPublicKey }`. The v1
+ * `sharerPublicJwk` (P-256 ECDH JWK) and `ephemeralPublicKey` fields are gone
+ * (ADR 0024) — the sharer's re-wrap shards carry fresh ML-KEM encapsulations.
+ */
 export function manifestShareSignableBodyForSigning(
   body: ManifestShareSignableBody,
 ): Record<string, unknown> {
@@ -96,51 +106,68 @@ export function manifestShareSignableBodyForSigning(
     version: body.version,
     wrap: body.wrap,
     parentMessageId: body.parentMessageId,
-    sharerPublicJwk: body.sharerPublicJwk,
-    ephemeralPublicKey: body.ephemeralPublicKey,
+    sharerMlDsaPublicKey: body.sharerMlDsaPublicKey,
   };
 }
 
-export async function signManifestShareBody(
-  sharerSigningPrivateKey: CryptoKey,
+/**
+ * Sign a share body with the sharer's ML-DSA-65 secret key.
+ *
+ * Signature change vs v1: ES256 `CryptoKey` → ML-DSA raw bytes; synchronous
+ * (noble). Proposal: `signManifestShareBodyMlDsa` describes it better.
+ */
+export function signManifestShareBody(
+  sharerMlDsaPrivateKey: MlDsaPrivateKey,
   body: ManifestShareSignableBody,
-): Promise<string> {
-  return signCanonicalBody(
-    sharerSigningPrivateKey,
+): string {
+  return signCanonicalBodyWithMlDsa(
+    sharerMlDsaPrivateKey,
     manifestShareSignableBodyForSigning(body),
   );
 }
 
-export async function verifyManifestShareSignature(
+/** Verify a share core signature (ML-DSA-65, fail-closed). */
+export function verifyManifestShareSignature(
   payload: ManifestShareWirePayload,
-): Promise<void> {
+): void {
   const { sharerSignature, ...signableBody } = payload;
-  await verifyCanonicalSignature(
-    payload.sharerPublicJwk,
+  verifyCanonicalSignatureWithMlDsa(
+    mlDsaPublicKeyFromBase64(payload.sharerMlDsaPublicKey),
     sharerSignature,
     manifestShareSignableBodyForSigning(signableBody),
     'Share signature verification failed (payload may have been tampered with).',
   );
 }
 
-export async function getSharerKeyIdFromSharePayload(
-  payload: string,
-): Promise<string | null> {
+/**
+ * Sharer address: SHA-256 thumbprint of the ML-DSA-65 public key carried in
+ * the share core (v10 identity addressing). Synchronous.
+ */
+export function getSharerKeyIdFromSharePayload(payload: string): string | null {
   try {
     const parsed = parseManifestShareCorePayload(payload);
-    return ecPublicJwkThumbprintSha256(parsed.sharerPublicJwk);
+    return mlDsaPublicKeyKeyId(
+      mlDsaPublicKeyFromBase64(parsed.sharerMlDsaPublicKey),
+    );
   } catch {
     return null;
   }
 }
 
+/**
+ * Recover the parent message DEK for a delivery (parent shard or share shard).
+ *
+ * Signature change vs v1: the recipient's ECDH `CryptoKey` is replaced by the
+ * ML-KEM-768 secret key; v10 cores/shares carry no `ephemeralPublicKey` —
+ * each shard's `kemCiphertext` supplies the key-agreement material.
+ */
 export async function decryptParentMessageDekFromDelivery(
   parentMessageId: string,
   parentCorePayloadJson: string,
   deliveryMessageId: string,
   deliveryCorePayloadJson: string,
   recipientKeyId: string,
-  recipientPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
   getManifestEntry: KeyManifestLookup,
 ): Promise<ArrayBuffer> {
   if (deliveryMessageId === parentMessageId) {
@@ -149,11 +176,15 @@ export async function decryptParentMessageDekFromDelivery(
       parentMessageId,
       recipientKeyId,
     );
-    const core = parseManifestCorePayload(parentCorePayloadJson);
+    const parentCore = parseManifestCorePayload(parentCorePayloadJson);
     const { rawDek } = await decryptDekFromManifestEntry(
       entry,
-      recipientPrivateKey,
-      core.ephemeralPublicKey,
+      mlKemPrivateKey,
+      // ADR 0027 context binding: parent shards are bound to the message
+      // sender's keyId (recomputed from the signed core).
+      mlDsaPublicKeyKeyId(
+        mlDsaPublicKeyFromBase64(parentCore.senderMlDsaPublicKey),
+      ),
     );
     return rawDek;
   }
@@ -171,8 +202,12 @@ export async function decryptParentMessageDekFromDelivery(
 
   const { rawDek } = await decryptDekFromManifestEntry(
     entry,
-    recipientPrivateKey,
-    shareCore.ephemeralPublicKey,
+    mlKemPrivateKey,
+    // ADR 0027 context binding: share shards are bound to the *sharer's*
+    // keyId (recomputed from the signed share core).
+    mlDsaPublicKeyKeyId(
+      mlDsaPublicKeyFromBase64(shareCore.sharerMlDsaPublicKey),
+    ),
   );
   return rawDek;
 }
@@ -180,7 +215,7 @@ export async function decryptParentMessageDekFromDelivery(
 export async function decryptParentMessageDekFromAccess(
   access: ParentMessageAccess,
   recipientKeyId: string,
-  recipientPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
   getManifestEntry: KeyManifestLookup,
 ): Promise<ArrayBuffer> {
   return decryptParentMessageDekFromDelivery(
@@ -189,7 +224,7 @@ export async function decryptParentMessageDekFromAccess(
     access.deliveryMessageId,
     access.deliveryCorePayloadJson,
     recipientKeyId,
-    recipientPrivateKey,
+    mlKemPrivateKey,
     getManifestEntry,
   );
 }
@@ -199,12 +234,26 @@ export type BuildManifestShareResult = {
   keyManifest: KeyManifestMap;
 };
 
+/**
+ * Build a share v2 core + per-recipient key manifest from an existing
+ * parent-message access.
+ *
+ * Flow (ADR 0024 / plan §6.3): verify the parent core signature → unwrap the
+ * parent DEK through the sharer's own shard (ML-KEM decapsulation) →
+ * re-encapsulate a fresh ML-KEM ciphertext per new recipient → re-wrap the
+ * same DEK → sign the share core with the sharer's ML-DSA-65 key.
+ *
+ * Signature change vs v1: `sharerKeyId`/`sharerPrivateKey` (ECDH) +
+ * `sharerPublicKey` (ECDH) + `sharerSigningPrivateKey` (ES256) collapse into
+ * the sharer's v10 {@link ManifestSenderIdentity} + ML-KEM/ML-DSA secret key
+ * bytes. Proposal: `buildManifestShareWithAccessV2` — name kept for
+ * call-site continuity.
+ */
 export async function buildManifestShareWithAccess(
   access: ParentMessageAccess,
-  sharerKeyId: string,
-  sharerPrivateKey: CryptoKey,
-  sharerPublicKey: CryptoKey,
-  sharerSigningPrivateKey: CryptoKey,
+  sharer: ManifestSenderIdentity,
+  sharerMlKemPrivateKey: MlKemPrivateKey,
+  sharerMlDsaPrivateKey: MlDsaPrivateKey,
   newRecipients: ManifestRecipientKeys[],
   getManifestEntry: KeyManifestLookup,
 ): Promise<BuildManifestShareResult> {
@@ -213,45 +262,36 @@ export async function buildManifestShareWithAccess(
   }
 
   const parentCore = parseManifestCorePayload(access.parentCorePayloadJson);
-  await verifyManifestSignature(parentCore);
+  verifyManifestSignature(parentCore);
 
   const rawDek = await decryptParentMessageDekFromAccess(
     access,
-    sharerKeyId,
-    sharerPrivateKey,
+    sharer.keyId,
+    sharerMlKemPrivateKey,
     getManifestEntry,
   );
 
-  const allRecipients = await recipientsIncludingSender(
-    newRecipients,
-    sharerPublicKey,
-  );
+  const allRecipients = await recipientsIncludingSender(newRecipients, sharer);
 
-  const ephemeralKeyPair = await generateManifestEphemeralAgreementKeyPair();
+  // ADR 0027 context binding: re-wrap shards bind the sharer's keyId.
   const recipientsWithKek = await derivePerRecipientKek(
     allRecipients,
-    ephemeralKeyPair.privateKey,
+    sharer.keyId,
   );
   const keyManifest = await encryptManifestWithPerRecipientKek(
     recipientsWithKek,
     { rawDek },
   );
 
-  const sharerPublicJwk = await exportCryptoKeyAsJwk(sharerPublicKey);
-  const ephemeralPublicKey = await exportCryptoKeyAsJwk(
-    ephemeralKeyPair.publicKey,
-  );
-
   const signableBody: ManifestShareSignableBody = {
     version: MANIFEST_SHARE_VERSION,
     wrap: MANIFEST_SHARE_WRAP,
     parentMessageId: access.parentMessageId,
-    sharerPublicJwk,
-    ephemeralPublicKey,
+    sharerMlDsaPublicKey: mlDsaPublicKeyToBase64(sharer.mlDsaPublicKey),
   };
 
-  const sharerSignature = await signManifestShareBody(
-    sharerSigningPrivateKey,
+  const sharerSignature = signManifestShareBody(
+    sharerMlDsaPrivateKey,
     signableBody,
   );
 
@@ -263,18 +303,22 @@ export async function buildManifestShareWithAccess(
   return { shareCoreJson, keyManifest };
 }
 
+/**
+ * Decrypt an imported share payload (share core + parent core + inline key
+ * manifest) using the recipient's ML-KEM secret key.
+ */
 export async function decryptShareImportPayload(
   shareCorePayloadJson: string,
   parentCorePayloadJson: string,
   keyManifest: KeyManifestMap,
   recipientKeyId: string,
-  recipientPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
 ): Promise<string> {
   const shareCore = parseManifestShareCorePayload(shareCorePayloadJson);
-  await verifyManifestShareSignature(shareCore);
+  verifyManifestShareSignature(shareCore);
 
   const parentCore = parseManifestCorePayload(parentCorePayloadJson);
-  await verifyManifestSignature(parentCore);
+  verifyManifestSignature(parentCore);
 
   const entry = keyManifest[recipientKeyId];
   if (!entry) {
@@ -285,8 +329,11 @@ export async function decryptShareImportPayload(
 
   const { rawDek } = await decryptDekFromManifestEntry(
     entry,
-    recipientPrivateKey,
-    shareCore.ephemeralPublicKey,
+    mlKemPrivateKey,
+    // ADR 0027 context binding: share shards are bound to the sharer's keyId.
+    mlDsaPublicKeyKeyId(
+      mlDsaPublicKeyFromBase64(shareCore.sharerMlDsaPublicKey),
+    ),
   );
   const dek = await importManifestDek(rawDek);
   const encryptedContent = parseEncryptedContentFromPayload(
@@ -295,20 +342,24 @@ export async function decryptShareImportPayload(
   return aesGcmDecryptManifestBody(dek, encryptedContent);
 }
 
+/**
+ * Decrypt a stored shared message (share delivery referencing a parent
+ * message) using the recipient's ML-KEM secret key.
+ */
 export async function decryptSharedStoredMessage(
   shareId: string,
   parentMessageId: string,
   shareCorePayloadJson: string,
   parentCorePayloadJson: string,
   recipientKeyId: string,
-  recipientPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
   getManifestEntry: KeyManifestLookup,
 ): Promise<string> {
   const shareCore = parseManifestShareCorePayload(shareCorePayloadJson);
-  await verifyManifestShareSignature(shareCore);
+  verifyManifestShareSignature(shareCore);
 
   const parentCore = parseManifestCorePayload(parentCorePayloadJson);
-  await verifyManifestSignature(parentCore);
+  verifyManifestSignature(parentCore);
   if (shareCore.parentMessageId !== parentMessageId) {
     throw new Error('Share delivery does not match the parent message.');
   }
@@ -319,7 +370,7 @@ export async function decryptSharedStoredMessage(
     shareId,
     shareCorePayloadJson,
     recipientKeyId,
-    recipientPrivateKey,
+    mlKemPrivateKey,
     getManifestEntry,
   );
   const dek = await importManifestDek(rawDek);

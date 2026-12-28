@@ -1,35 +1,33 @@
 import { bytesToBase64 } from '../utils/bytes.ts';
+import { slimEcPublicJwk } from '../crypto/jwkThumbprint.ts';
 import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from '../crypto/jwkThumbprint.ts';
-import {
-  HKDF_INFO,
   HKDF_SALT_LENGTH,
   MANIFEST_VERSION,
   MANIFEST_WRAP,
 } from '../constants/manifest.ts';
+import { manifestKekHkdfInfo } from './kekBinding.ts';
 import { signManifestBody } from '../crypto/manifestSign.ts';
+import { kemEncapsulate } from './pq/pqMlKem.ts';
+import { mlDsaPublicKeyToBase64, type MlDsaPrivateKey } from './pq/pqMlDsa.ts';
+import type { MlKemCiphertext, MlKemSharedSecret } from './pq/pqMlKem.ts';
 import type {
   KeyManifestMap,
   KeyManifestRecipientPayload,
   ManifestAssembly,
+  ManifestRecipientKeys,
+  ManifestSenderIdentity,
 } from '../types/manifest.ts';
 
-/**
- * Recipient identity + public ECDH material for manifest KEK derivation (encrypt path).
- * Peer private keys never belong here — demo decrypt uses `MockExternalRecipientMaterial` (`mockExternalRecipient.ts`) instead.
- */
-export interface ManifestRecipientKeys {
-  /**
-   * Map key in `keyManifest`. Prefer an RFC 7638 EC public JWK thumbprint
-   * (`ecPublicJwkThumbprintSha256` in `jwkThumbprint.ts`) or a server-assigned id — not `x` alone.
-   */
-  keyId: string;
-  publicKey: CryptoKey;
-}
+export type { ManifestRecipientKeys, ManifestSenderIdentity };
 
-/** ECDHE agreement key pair scoped to one manifest (discard `.privateKey` after encrypt completes). */
+/**
+ * ECDHE agreement key pair scoped to one manifest (discard `.privateKey` after encrypt completes).
+ *
+ * @deprecated v9 mechanism — retired by ML-KEM encapsulation (ADR 0024):
+ * `ML-KEM.Encaps` is one-way and randomized, so there is no sender-side
+ * private key to manage and per-message freshness is inherent. Use
+ * {@link encapsulateMlKemForRecipients} instead.
+ */
 export async function generateManifestEphemeralAgreementKeyPair(): Promise<CryptoKeyPair> {
   return crypto.subtle.generateKey(
     { name: 'ECDH', namedCurve: 'P-256' },
@@ -38,7 +36,11 @@ export async function generateManifestEphemeralAgreementKeyPair(): Promise<Crypt
   );
 }
 
-/** Step 1 (ECDH): raw shared secret — same bits the HKDF step imports as key material. */
+/** Step 1 (ECDH): raw shared secret — same bits the HKDF step imports as key material.
+ *
+ * @deprecated v9 mechanism — v10 shared secrets come from
+ * {@link kemEncapsulate} (ML-KEM-768), not ECDH (ADR 0024).
+ */
 export async function deriveEcdhSharedSecretBits(
   recipientPublicKey: CryptoKey,
   senderPrivateKey: CryptoKey,
@@ -55,26 +57,46 @@ export type PerRecipientKek = {
   hkdfSalt: Uint8Array<ArrayBuffer>;
 };
 
-/** One recipient bound to their ECDHE-derived KEK + HKDF salt (no parallel arrays). */
-export type ManifestRecipientKeysWithKek = ManifestRecipientKeys &
-  PerRecipientKek;
+/**
+ * v10 step 2 output: the ML-KEM encapsulation bound to one recipient —
+ * ciphertext (goes in the shard) + shared secret (HKDF input).
+ */
+export type PerRecipientKemEncapsulation = {
+  kemCiphertext: MlKemCiphertext;
+  kemSharedSecret: MlKemSharedSecret;
+};
 
-/** Import ECDHE shared secret bits as Web Crypto HKDF key material (`deriveKey` base key). */
+/** One recipient bound to their ML-KEM ciphertext + KEK + HKDF salt (no parallel arrays). */
+export type ManifestRecipientKeysWithKek = ManifestRecipientKeys &
+  PerRecipientKek & {
+    kemCiphertext: MlKemCiphertext;
+  };
+
+/** Import a KEM shared secret as Web Crypto HKDF key material (`deriveKey` base key). */
 export async function importSharedSecretAsHkdfKeyMaterial(
-  sharedSecret: ArrayBuffer,
+  sharedSecret: ArrayBuffer | Uint8Array,
 ): Promise<CryptoKey> {
-  return crypto.subtle.importKey('raw', sharedSecret, 'HKDF', false, [
-    'deriveKey',
-  ]);
+  return crypto.subtle.importKey(
+    'raw',
+    sharedSecret as ArrayBuffer,
+    'HKDF',
+    false,
+    ['deriveKey'],
+  );
 }
 
 /**
  * HKDF-expand to an AES-GCM key. Caller must supply `salt` explicitly.
  * Use {@link deriveAesGcmKekFromHkdfMaterial} when a random per-operation salt
  * should be generated and returned (manifest DEK encryption path).
+ *
+ * `info` is **required** (ADR 0027): every derivation must be context-bound —
+ * manifest wraps use `manifestKekHkdfInfo` (`crypto/kekBinding.ts`), the
+ * comment path uses `COMMENT_HKDF_INFO`. There is no default: an unbound
+ * derivation is a compile error, not a silent key-reuse hazard.
  */
 export type DeriveAesGcmKeyFromHkdfOptions = {
-  info?: Uint8Array<ArrayBuffer>;
+  info: Uint8Array<ArrayBuffer>;
   extractable?: boolean;
   keyUsages?: KeyUsage[];
 };
@@ -82,11 +104,11 @@ export type DeriveAesGcmKeyFromHkdfOptions = {
 export async function deriveAesGcmKeyFromHkdfMaterial(
   hkdfKeyMaterial: CryptoKey,
   salt: Uint8Array<ArrayBuffer>,
-  options: DeriveAesGcmKeyFromHkdfOptions = {},
+  options: DeriveAesGcmKeyFromHkdfOptions,
 ): Promise<CryptoKey> {
   const extractable = options.extractable ?? false;
   const keyUsages = options.keyUsages ?? ['encrypt'];
-  const info = options.info ?? HKDF_INFO;
+  const info = options.info;
   return crypto.subtle.deriveKey(
     {
       name: 'HKDF',
@@ -102,10 +124,14 @@ export async function deriveAesGcmKeyFromHkdfMaterial(
 }
 
 /**
- * Random HKDF salt + HKDF-expand to an AES-GCM KEK (`HKDF_INFO`; salt is stored in the manifest on encrypt).
+ * Random HKDF salt + HKDF-expand to an AES-GCM KEK with **context-bound**
+ * `info` (ADR 0027 — manifest wraps use `manifestKekHkdfInfo`; the salt is
+ * stored in the manifest on encrypt).
  * `extractable` is true in the step-by-step UI so raw key bytes can be shown; false in one-shot flow.
  */
 export type DeriveAesGcmKekOptions = {
+  /** Bound derivation context (ADR 0027). Required — no unbound default. */
+  info: Uint8Array<ArrayBuffer>;
   /** Omit on encrypt (random salt); required on decrypt (salt from key manifest entry). */
   salt?: Uint8Array<ArrayBuffer>;
   extractable?: boolean;
@@ -114,11 +140,12 @@ export type DeriveAesGcmKekOptions = {
 
 export async function deriveAesGcmKekFromHkdfMaterial(
   hkdfKeyMaterial: CryptoKey,
-  options: DeriveAesGcmKekOptions = {},
+  options: DeriveAesGcmKekOptions,
 ): Promise<PerRecipientKek> {
   const hkdfSalt =
     options.salt ?? crypto.getRandomValues(new Uint8Array(HKDF_SALT_LENGTH));
   const kek = await deriveAesGcmKeyFromHkdfMaterial(hkdfKeyMaterial, hkdfSalt, {
+    info: options.info,
     extractable: options.extractable,
     keyUsages: options.keyUsages,
   });
@@ -126,19 +153,30 @@ export async function deriveAesGcmKekFromHkdfMaterial(
 }
 
 /**
- * Step 2 (HKDF): random salt + AES-GCM KEK from shared secret (salt matches what is stored in the manifest).
- * Composes `importSharedSecretAsHkdfKeyMaterial` → `deriveAesGcmKekFromHkdfMaterial`.
+ * Step 2 (HKDF): random salt + context-bound AES-GCM KEK from shared secret
+ * (salt matches what is stored in the manifest; `info` binds the wrap context
+ * per ADR 0027). Composes `importSharedSecretAsHkdfKeyMaterial` →
+ * `deriveAesGcmKekFromHkdfMaterial`.
+ *
+ * v10: the shared secret is an ML-KEM decapsulation result (one KEM secret —
+ * no two-secret concatenation); the function is algorithm-agnostic.
  */
 export async function deriveKekFromSharedSecret(
-  sharedSecret: ArrayBuffer,
-  options: DeriveAesGcmKekOptions = {},
+  sharedSecret: ArrayBuffer | Uint8Array,
+  options: DeriveAesGcmKekOptions,
 ): Promise<PerRecipientKek> {
   const hkdfKeyMaterial =
     await importSharedSecretAsHkdfKeyMaterial(sharedSecret);
   return deriveAesGcmKekFromHkdfMaterial(hkdfKeyMaterial, options);
 }
 
-/** Serialize a `CryptoKey` for JSON (EC public key: minimal JWK for transfer). */
+/**
+ * Serialize a `CryptoKey` for JSON (EC public key: minimal JWK for transfer).
+ *
+ * @deprecated v9 mechanism — v10 carries raw PQ public-key bytes
+ * (Base64 on the wire); recipient/sender keys are no longer exported as JWKs.
+ * Kept for reference code and the legacy auth path.
+ */
 export async function exportCryptoKeyAsJwk(
   key: CryptoKey,
 ): Promise<JsonWebKey> {
@@ -174,18 +212,17 @@ async function aesGcmEncryptDekBytes(
 }
 
 async function buildKeyManifestEntryForRecipient(
-  recipientPublicKey: CryptoKey,
   rawDek: ArrayBuffer,
   kek: CryptoKey,
   hkdfSalt: Uint8Array<ArrayBuffer>,
   keyId: string,
+  kemCiphertext: MlKemCiphertext,
 ): Promise<KeyManifestRecipientPayload> {
   const { iv, encryptedDek } = await aesGcmEncryptDekBytes(kek, rawDek);
-  const publicKey = await exportCryptoKeyAsJwk(recipientPublicKey);
 
   return {
     keyId,
-    publicKey,
+    kemCiphertext: bytesToBase64(kemCiphertext),
     iv: bytesToBase64(iv),
     salt: bytesToBase64(hkdfSalt),
     encryptedDek: bytesToBase64(new Uint8Array(encryptedDek)),
@@ -228,22 +265,53 @@ export async function aesGcmEncryptManifestBody(
 }
 
 /**
- * ECDHE(agreement private × recipient public) → HKDF → KEK per recipient.
- * Use agreement key from {@link generateManifestEphemeralAgreementKeyPair} once per manifest.
+ * v10 step 2: ML-KEM-768 encapsulation per recipient — one
+ * `Encaps(recipient.mlKemPublicKey)` each, yielding a fresh ciphertext +
+ * shared secret (randomized, so per-message freshness is inherent).
+ *
+ * Replaces the v9 ephemeral-ECDH step: the sender holds no private key that
+ * pairs with the recipient's public key, so recipient-only shard binding is
+ * inherent (ADR 0024 / migration plan §6.2).
+ *
+ * Proposal: `kemEncapsulateForRecipients` — kept as-is for step-UI continuity.
+ */
+export function encapsulateMlKemForRecipients(
+  recipients: ManifestRecipientKeys[],
+): Array<ManifestRecipientKeys & PerRecipientKemEncapsulation> {
+  return recipients.map((r) => ({
+    ...r,
+    ...kemEncapsulate(r.mlKemPublicKey),
+  }));
+}
+
+/**
+ * v10 step 2: ML-KEM encapsulation per recipient → context-bound HKDF →
+ * AES-GCM KEK, carrying each recipient's `kemCiphertext` for the shard. Use
+ * the encapsulated secrets from {@link encapsulateMlKemForRecipients} when the
+ * step-by-step flow needs the ciphertext + secret separated (steps 2–4); this
+ * one-shot composition is for {@link encryptWithManifest} and share re-wraps.
+ *
+ * `senderKeyId` binds every KEK's `info` to the wrapping party (ADR 0027):
+ * the message sender for manifest wraps, the sharer for share re-wraps.
+ *
+ * Proposal: rename to `derivePerRecipientKekFromKem` — the v9 name implied an
+ * ECDH agreement key pair parameter, which v10 no longer has.
  */
 export async function derivePerRecipientKek(
   recipients: ManifestRecipientKeys[],
-  agreementPrivateKey: CryptoKey,
+  senderKeyId: string,
 ): Promise<ManifestRecipientKeysWithKek[]> {
+  const encapsulations = encapsulateMlKemForRecipients(recipients);
   return Promise.all(
-    recipients.map(async (r) => {
-      const sharedSecret = await deriveEcdhSharedSecretBits(
-        r.publicKey,
-        agreementPrivateKey,
+    encapsulations.map(async (r) => {
+      const perRecipientKek = await deriveKekFromSharedSecret(
+        r.kemSharedSecret,
+        { info: manifestKekHkdfInfo(senderKeyId, r.keyId) },
       );
-      const perRecipientKek = await deriveKekFromSharedSecret(sharedSecret);
       return {
-        ...r,
+        keyId: r.keyId,
+        mlKemPublicKey: r.mlKemPublicKey,
+        kemCiphertext: r.kemCiphertext,
         ...perRecipientKek,
       };
     }),
@@ -251,7 +319,8 @@ export async function derivePerRecipientKek(
 }
 
 /**
- * Encrypt the DEK for each recipient using pre-derived KEKs + HKDF salts (e.g. step-by-step UI).
+ * Encrypt the DEK for each recipient using pre-derived KEKs + HKDF salts +
+ * ML-KEM ciphertexts (e.g. step-by-step UI).
  */
 export async function encryptManifestWithPerRecipientKek(
   recipientsWithKek: ManifestRecipientKeysWithKek[],
@@ -260,13 +329,13 @@ export async function encryptManifestWithPerRecipientKek(
   return Object.fromEntries(
     await Promise.all(
       recipientsWithKek.map(async (r) => {
-        const { kek, hkdfSalt, publicKey, keyId } = r;
+        const { kek, hkdfSalt, kemCiphertext, keyId } = r;
         const entry = await buildKeyManifestEntryForRecipient(
-          publicKey,
           rawDek,
           kek,
           hkdfSalt,
           keyId,
+          kemCiphertext,
         );
         return [keyId, entry] as const;
       }),
@@ -274,81 +343,93 @@ export async function encryptManifestWithPerRecipientKek(
   );
 }
 
-/** Build the manifest assembly (step-by-step step 6; signing starts in step 7). */
+/**
+ * Build the v10 manifest assembly (step-by-step step 6; signing starts in step 7).
+ *
+ * Signature change vs v9: the ephemeral agreement public key is gone (ML-KEM
+ * replaces ephemeral ECDH); the sender key is the ML-DSA-65 public key raw
+ * bytes carried as `senderMlDsaPublicKey` (Base64) on the wire.
+ */
 export async function buildManifestAssembly(
-  senderPublicKey: CryptoKey,
-  senderAgreementEphemeralPublicKey: CryptoKey,
+  senderMlDsaPublicKey: Uint8Array,
   encryptedContent: ManifestEncryptedContent,
   keyManifest: KeyManifestMap,
 ): Promise<ManifestAssembly> {
-  const senderPublicJwk = await exportCryptoKeyAsJwk(senderPublicKey);
-  const ephemeralPublicKey = await exportCryptoKeyAsJwk(
-    senderAgreementEphemeralPublicKey,
-  );
-
   return {
     version: MANIFEST_VERSION,
     wrap: MANIFEST_WRAP,
-    senderPublicJwk,
-    ephemeralPublicKey,
+    senderMlDsaPublicKey: mlDsaPublicKeyToBase64(senderMlDsaPublicKey),
     encryptedContent: encryptedContentToSignableBody(encryptedContent),
     keyManifest,
   };
 }
 
-/** Assemble wire-format manifest JSON from pre-derived crypto material. */
+/**
+ * Assemble wire-format manifest JSON from pre-derived crypto material.
+ *
+ * Signature change vs v9: ephemeral agreement public key removed; signing key
+ * is the ML-DSA-65 secret key (raw bytes).
+ */
 export async function buildManifestPayload(
-  senderPublicKey: CryptoKey,
-  senderSigningPrivateKey: CryptoKey,
-  senderAgreementEphemeralPublicKey: CryptoKey,
-  { plaintextIv, ciphertext }: ManifestEncryptedContent,
+  senderMlDsaPublicKey: Uint8Array,
+  senderSigningPrivateKey: MlDsaPrivateKey,
+  encryptedContent: ManifestEncryptedContent,
   keyManifest: KeyManifestMap,
 ): Promise<string> {
   const assembly = await buildManifestAssembly(
-    senderPublicKey,
-    senderAgreementEphemeralPublicKey,
-    { plaintextIv, ciphertext },
+    senderMlDsaPublicKey,
+    encryptedContent,
     keyManifest,
   );
 
-  const senderSignature = await signManifestBody(
-    senderSigningPrivateKey,
-    assembly,
-  );
+  const senderSignature = signManifestBody(senderSigningPrivateKey, assembly);
 
   return JSON.stringify({ senderSignature, ...assembly });
 }
 
+/**
+ * Key manifest recipients including the sender (self-shard), so they can
+ * decrypt their own copy later.
+ *
+ * Signature change vs v9: the sender is a full v10 identity
+ * ({@link ManifestSenderIdentity} — ML-DSA + ML-KEM public keys + keyId)
+ * instead of an ECDH `CryptoKey`.
+ */
 export async function recipientsIncludingSender(
   recipients: ManifestRecipientKeys[],
-  senderPublicKey: CryptoKey,
+  sender: ManifestSenderIdentity,
 ): Promise<ManifestRecipientKeys[]> {
-  const senderPublicJwk = await exportCryptoKeyAsJwk(senderPublicKey);
-  const senderKeyId = await ecPublicJwkThumbprintSha256(senderPublicJwk);
-  if (recipients.some((recipient) => recipient.keyId === senderKeyId)) {
+  if (recipients.some((recipient) => recipient.keyId === sender.keyId)) {
     return recipients;
   }
-  return [...recipients, { keyId: senderKeyId, publicKey: senderPublicKey }];
+  return [
+    ...recipients,
+    {
+      keyId: sender.keyId,
+      mlKemPublicKey: sender.mlKemPublicKey,
+    },
+  ];
 }
 
 /**
- * Key manifest: one AES-GCM ciphertext of the message + encrypted DEK per recipient.
+ * Key manifest: one AES-GCM ciphertext of the message + per-recipient
+ * ML-KEM encapsulation and encrypted DEK in the key manifest.
  * The sender is always included so they can decrypt their own copy later.
+ *
+ * Signature change vs v10/v9: `senderPublicKey` (ECDH CryptoKey) +
+ * `senderSigningPrivateKey` (ES256 CryptoKey) are replaced by the sender's v10
+ * identity ({@link ManifestSenderIdentity}) and ML-DSA-65 secret key bytes.
  */
 export async function encryptWithManifest(
   plaintext: string,
   recipients: ManifestRecipientKeys[],
-  senderPublicKey: CryptoKey,
-  senderSigningPrivateKey: CryptoKey,
+  sender: ManifestSenderIdentity,
+  senderSigningPrivateKey: MlDsaPrivateKey,
 ): Promise<string> {
-  const allRecipients = await recipientsIncludingSender(
-    recipients,
-    senderPublicKey,
-  );
-  const ephemeralKeyPair = await generateManifestEphemeralAgreementKeyPair();
+  const allRecipients = await recipientsIncludingSender(recipients, sender);
   const recipientsWithKek = await derivePerRecipientKek(
     allRecipients,
-    ephemeralKeyPair.privateKey,
+    sender.keyId,
   );
   const dekMaterial = await generateManifestDek();
   const encryptedContent = await aesGcmEncryptManifestBody(
@@ -360,9 +441,8 @@ export async function encryptWithManifest(
     dekMaterial,
   );
   return buildManifestPayload(
-    senderPublicKey,
+    sender.mlDsaPublicKey,
     senderSigningPrivateKey,
-    ephemeralKeyPair.publicKey,
     encryptedContent,
     keyManifest,
   );

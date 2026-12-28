@@ -1,6 +1,5 @@
 import { logError } from '../utils/logError.ts';
 import { base64ToBytes } from '../utils/bytes.ts';
-import { ecPublicJwkThumbprintSha256 } from '../crypto/jwkThumbprint.ts';
 import type {
   KeyManifestRecipientPayload,
   ManifestCorePayload,
@@ -11,15 +10,23 @@ import type {
 import { MANIFEST_VERSION, MANIFEST_WRAP } from '../constants/manifest.ts';
 import {
   deriveAesGcmKekFromHkdfMaterial,
-  deriveEcdhSharedSecretBits,
   importSharedSecretAsHkdfKeyMaterial,
 } from '../crypto/manifestEncrypt.ts';
+import { manifestKekHkdfInfo } from './kekBinding.ts';
 import { verifyManifestSignature } from '../crypto/manifestSign.ts';
 import {
   assembleManifestForRecipient,
   parseManifestCorePayload,
 } from '../crypto/manifestStorage.ts';
 import { parseBaseJsonObjectOrThrow } from '../utils/validateBaseJsonText.ts';
+import {
+  kemDecapsulate,
+  type MlKemCiphertext,
+  type MlKemPrivateKey,
+  type MlKemSharedSecret,
+} from './pq/pqMlKem.ts';
+import { mlDsaPublicKeyFromBase64 } from './pq/pqMlDsa.ts';
+import { mlDsaPublicKeyKeyId } from './pq/pqIdentity.ts';
 
 export function parseManifestPayload(payloadJson: string): ManifestPayload {
   const parsed = parseBaseJsonObjectOrThrow(payloadJson);
@@ -43,12 +50,8 @@ export function validateManifestPayload(payload: unknown): string | null {
     return `Only supported version is ${MANIFEST_VERSION}, wrap: ${MANIFEST_WRAP}.`;
   }
 
-  if (!manifest.senderPublicJwk) {
-    return 'Missing senderPublicJwk in payload (invalid manifest).';
-  }
-
-  if (!manifest.ephemeralPublicKey) {
-    return 'Missing ephemeralPublicKey in payload (invalid manifest).';
+  if (!manifest.senderMlDsaPublicKey) {
+    return 'Missing senderMlDsaPublicKey in payload (invalid manifest).';
   }
 
   if (
@@ -82,19 +85,25 @@ export function isManifestCorePayload(
   );
 }
 
-/** ECDSA-signed manifest fields (excludes keyManifest and senderSignature). */
+/** ML-DSA-signed manifest fields (excludes keyManifest and senderSignature). */
 export function getManifestSignableBody(
   payload: ManifestPayload,
 ): ManifestSignableBody {
   return {
     version: payload.version,
     wrap: payload.wrap,
-    senderPublicJwk: payload.senderPublicJwk,
-    ephemeralPublicKey: payload.ephemeralPublicKey,
+    senderMlDsaPublicKey: payload.senderMlDsaPublicKey,
     encryptedContent: payload.encryptedContent,
   };
 }
 
+/**
+ * Import a v9 ephemeral ECDH public key (JWK).
+ *
+ * @deprecated v9 mechanism — v10 manifests carry no `ephemeralPublicKey`;
+ * key agreement is per-shard ML-KEM encapsulation (ADR 0024). Kept for legacy
+ * reference code only.
+ */
 export async function importSenderEphemeralPublicKey(
   senderAgreementEphemeralPublicJwk: JsonWebKey,
 ): Promise<CryptoKey> {
@@ -120,18 +129,39 @@ export function getKeyManifestEntryForRecipient(
   return entry;
 }
 
-/** Recover the message DEK from an inline manifest payload (PoC / import flows). */
+/**
+ * Sender-side `keyId` of a core/signable body (ADR 0027 context binding):
+ * SHA-256 thumbprint of the carried ML-DSA-65 public key. Throws when the
+ * field is malformed — derivation must never proceed with an unbound context.
+ */
+function senderKeyIdFromSignableBody(body: ManifestSignableBody): string {
+  return mlDsaPublicKeyKeyId(
+    mlDsaPublicKeyFromBase64(body.senderMlDsaPublicKey),
+  );
+}
+
+/**
+ * Recover the message DEK from an inline manifest payload (PoC / import flows).
+ *
+ * Signature change vs v9: the recipient's ECDH `CryptoKey` is replaced by the
+ * ML-KEM-768 secret key raw bytes (selected by `recipientKeyId`); the
+ * ephemeral agreement public key is gone — the shard's `kemCiphertext` is the
+ * key-agreement material (ADR 0024).
+ *
+ * v10 (ADR 0027): the HKDF context is bound to the sender `keyId` recomputed
+ * from the signed core's `senderMlDsaPublicKey`.
+ */
 export async function decryptDekFromManifestPayload(
   manifestPayloadJson: string,
   recipientKeyId: string,
-  recipientPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
 ): Promise<ArrayBuffer> {
   const payload = parseManifestPayload(manifestPayloadJson);
   const entry = getKeyManifestEntryForRecipient(payload, recipientKeyId);
   const { rawDek } = await decryptDekFromManifestEntry(
     entry,
-    recipientPrivateKey,
-    payload.ephemeralPublicKey,
+    mlKemPrivateKey,
+    senderKeyIdFromSignableBody(payload),
   );
   return rawDek;
 }
@@ -195,34 +225,44 @@ export async function aesGcmDecryptManifestBody(
 }
 
 /**
- * Recipient private × sender ephemeral public → HKDF (manifest salt) → AES-GCM decrypt of encrypted DEK.
+ * v10: ML-KEM decapsulation of the shard ciphertext → context-bound HKDF
+ * (ADR 0027: `info` binds the wrap scheme + sender/recipient keyIds) →
+ * AES-GCM decrypt of the encrypted DEK.
+ *
+ * `senderKeyId` is the wrapping party's address — the message sender for
+ * manifest shards, the sharer for share shards (recomputed by callers from
+ * the signed core, never taken from unsigned shard material alone).
+ *
+ * Signature change vs v9: `recipientPrivateKey` (ECDH `CryptoKey`) +
+ * `senderAgreementEphemeralPublicJwk` are replaced by the recipient's
+ * ML-KEM-768 secret key; the shared secret comes from
+ * {@link kemDecapsulate} on the shard's `kemCiphertext` instead of ECDH
+ * (ADR 0024). `sharedSecret` is now `Uint8Array` (noble raw bytes).
+ *
+ * Proposal: `decryptDekFromManifestEntryKem` would describe the v10 flow
+ * better; name kept for call-site continuity during the migration.
  */
 export async function decryptDekFromManifestEntry(
   entry: KeyManifestRecipientPayload,
-  recipientPrivateKey: CryptoKey,
-  senderAgreementEphemeralPublicJwk: JsonWebKey,
+  mlKemPrivateKey: MlKemPrivateKey,
+  senderKeyId: string,
   extractableKek: boolean = false,
 ): Promise<{
   rawDek: ArrayBuffer;
-  sharedSecret: ArrayBuffer;
+  sharedSecret: MlKemSharedSecret;
   hkdfKeyMaterial: CryptoKey;
   kek: CryptoKey;
   hkdfSalt: Uint8Array;
 }> {
-  const senderEphemeralPublic = await importSenderEphemeralPublicKey(
-    senderAgreementEphemeralPublicJwk,
-  );
-
-  const sharedSecret = await deriveEcdhSharedSecretBits(
-    senderEphemeralPublic,
-    recipientPrivateKey,
-  );
+  const kemCiphertext: MlKemCiphertext = base64ToBytes(entry.kemCiphertext);
+  const sharedSecret = kemDecapsulate(kemCiphertext, mlKemPrivateKey);
 
   const hkdfKeyMaterial =
     await importSharedSecretAsHkdfKeyMaterial(sharedSecret);
   const hkdfSalt = new Uint8Array(base64ToBytes(entry.salt));
   const { kek } = await deriveAesGcmKekFromHkdfMaterial(hkdfKeyMaterial, {
     salt: hkdfSalt,
+    info: manifestKekHkdfInfo(senderKeyId, entry.keyId),
     extractable: extractableKek,
     keyUsages: ['decrypt'],
   });
@@ -240,16 +280,26 @@ export async function decryptDekFromManifestEntry(
   };
 }
 
-/** Unwrap a manifest shard DEK using a pre-derived ECDH shared secret (feed-lab bridge path). */
+/**
+ * Unwrap a manifest shard DEK using a pre-derived shared secret
+ * (feed-lab bridge path).
+ *
+ * v10: accepts the ML-KEM shared secret (`Uint8Array`) as well as a raw
+ * `ArrayBuffer`; the derivation is algorithm-agnostic. `senderKeyId` binds
+ * the HKDF `info` per ADR 0027 — callers must recompute it from the signed
+ * core (sender / sharer), not from shard material.
+ */
 export async function unwrapRawDekFromManifestEntryWithSharedSecret(
   entry: KeyManifestRecipientPayload,
-  sharedSecret: ArrayBuffer,
+  sharedSecret: ArrayBuffer | Uint8Array,
+  senderKeyId: string,
 ): Promise<ArrayBuffer> {
   const hkdfKeyMaterial =
     await importSharedSecretAsHkdfKeyMaterial(sharedSecret);
   const hkdfSalt = new Uint8Array(base64ToBytes(entry.salt));
   const { kek } = await deriveAesGcmKekFromHkdfMaterial(hkdfKeyMaterial, {
     salt: hkdfSalt,
+    info: manifestKekHkdfInfo(senderKeyId, entry.keyId),
     extractable: false,
     keyUsages: ['decrypt'],
   });
@@ -258,16 +308,26 @@ export async function unwrapRawDekFromManifestEntryWithSharedSecret(
   return aesGcmDecryptEncryptedDek(kek, iv, encryptedDek);
 }
 
+/**
+ * Recover the DEK from a stored core payload + its key-manifest shard.
+ *
+ * Signature change vs v9: the recipient's ECDH `CryptoKey` is replaced by the
+ * ML-KEM-768 secret key; the core no longer carries `ephemeralPublicKey` —
+ * the shard's `kemCiphertext` supplies the key-agreement material.
+ *
+ * v10 (ADR 0027): the HKDF context is bound to the sender `keyId` recomputed
+ * from the stored core's `senderMlDsaPublicKey`.
+ */
 export async function decryptMessageDekFromCore(
   messageCorePayload: string,
   entry: KeyManifestRecipientPayload,
-  recipientPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
 ): Promise<ArrayBuffer> {
   const core = parseManifestCorePayload(messageCorePayload);
   const { rawDek } = await decryptDekFromManifestEntry(
     entry,
-    recipientPrivateKey,
-    core.ephemeralPublicKey,
+    mlKemPrivateKey,
+    senderKeyIdFromSignableBody(core),
   );
   return rawDek;
 }
@@ -280,25 +340,41 @@ export function assembleStoredMessagePayloadFromEntry(
   return assembleManifestForRecipient(corePayloadJson, recipientKeyId, entry);
 }
 
-export async function getSenderKeyIdFromCorePayload(
-  payload: string,
-): Promise<string | null> {
+/**
+ * v10 sender address: SHA-256 thumbprint of the ML-DSA-65 public key carried
+ * in the core. Synchronous (noble SHA-256), replacing the v9 async
+ * `ecPublicJwkThumbprintSha256`.
+ */
+export function getSenderKeyIdFromCorePayload(payload: string): string | null {
   try {
     const parsed = parseManifestCorePayload(payload);
-    return ecPublicJwkThumbprintSha256(parsed.senderPublicJwk);
+    return mlDsaPublicKeyKeyId(
+      mlDsaPublicKeyFromBase64(parsed.senderMlDsaPublicKey),
+    );
   } catch {
     return null;
   }
 }
 
+/**
+ * Verify the sender signature, then decrypt the message body.
+ *
+ * Signature change vs v9: the recipient's ECDH `CryptoKey` is replaced by the
+ * ML-KEM-768 secret key; the ephemeral agreement public key is gone (ADR
+ * 0024). Parameter order `(payloadJson, mlKemPrivateKey, recipientKeyId)`
+ * mirrors the old `(payloadJson, recipientPrivateKey, recipientKeyId)`.
+ *
+ * v10 (ADR 0027): the HKDF context is bound to the sender `keyId` recomputed
+ * from the verified core's `senderMlDsaPublicKey`.
+ */
 export async function decryptWithManifest(
   payloadJson: string,
-  recipientPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
   recipientKeyId: string,
 ): Promise<string> {
   const payload = parseManifestPayload(payloadJson);
 
-  await verifyManifestSignature(payload);
+  verifyManifestSignature(payload);
 
   const entry = getKeyManifestEntryForRecipient(payload, recipientKeyId);
   const encryptedContent = parseEncryptedContentFromPayload(payload);
@@ -306,8 +382,8 @@ export async function decryptWithManifest(
   try {
     const { rawDek } = await decryptDekFromManifestEntry(
       entry,
-      recipientPrivateKey,
-      payload.ephemeralPublicKey,
+      mlKemPrivateKey,
+      senderKeyIdFromSignableBody(payload),
     );
 
     const dek = await importManifestDek(rawDek);

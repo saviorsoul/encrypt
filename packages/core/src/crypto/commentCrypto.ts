@@ -15,16 +15,22 @@ import type { KeyManifestLookup, ParentMessageAccess } from '../feed/access.ts';
 import {
   aesGcmEncryptManifestBody,
   deriveAesGcmKeyFromHkdfMaterial,
-  exportCryptoKeyAsJwk,
   encryptedContentToSignableBody,
   importSharedSecretAsHkdfKeyMaterial,
   type ManifestEncryptedContent,
 } from '../crypto/manifestEncrypt.ts';
 import {
-  signCanonicalBody,
-  verifyCanonicalSignature,
+  signCanonicalBodyWithMlDsa,
+  verifyCanonicalSignatureWithMlDsa,
 } from '../crypto/manifestSign.ts';
-import { ecPublicJwkThumbprintSha256 } from '../crypto/jwkThumbprint.ts';
+import {
+  mlDsaPublicKeyFromBase64,
+  mlDsaPublicKeyToBase64,
+  type MlDsaPrivateKey,
+  type MlDsaPublicKey,
+} from './pq/pqMlDsa.ts';
+import { mlDsaPublicKeyKeyId } from './pq/pqIdentity.ts';
+import type { MlKemPrivateKey } from './pq/pqMlKem.ts';
 import { parseBaseJsonObjectOrThrow } from '../utils/validateBaseJsonText.ts';
 
 function parseCommentHkdfSalt(saltBase64: string): Uint8Array<ArrayBuffer> {
@@ -95,7 +101,10 @@ export function validateCommentPayload(payload: CommentPayload): string | null {
   if (typeof payload.messageId !== 'string' || !payload.messageId) {
     return 'Comment is missing messageId.';
   }
-  if (!payload.senderPublicJwk || typeof payload.senderSignature !== 'string') {
+  if (
+    !payload.senderMlDsaPublicKey ||
+    typeof payload.senderSignature !== 'string'
+  ) {
     return 'Comment is missing signature fields.';
   }
   if (typeof payload.salt !== 'string' || !payload.salt) {
@@ -107,96 +116,123 @@ export function validateCommentPayload(payload: CommentPayload): string | null {
   return null;
 }
 
-export async function verifyCommentSignature(
-  payload: CommentPayload,
-): Promise<void> {
+/**
+ * Verify a comment signature (ML-DSA-65 over the signable body, fail-closed).
+ *
+ * Signature change vs v1: ES256 JWK → the sender's ML-DSA-65 public key
+ * carried as `senderMlDsaPublicKey`; synchronous (noble).
+ */
+export function verifyCommentSignature(payload: CommentPayload): void {
   const validationError = validateCommentPayload(payload);
   if (validationError) {
     throw new Error(validationError);
   }
 
   const { senderSignature, ...signableBody } = payload;
-  await verifyCanonicalSignature(
-    payload.senderPublicJwk,
+  verifyCanonicalSignatureWithMlDsa(
+    mlDsaPublicKeyFromBase64(payload.senderMlDsaPublicKey),
     senderSignature,
     signableBody,
     'Comment signature verification failed (payload may have been tampered with).',
   );
 }
 
-export async function buildCommentSignableBody({
+/**
+ * Build the comment v2 signable body.
+ *
+ * Signature change vs v1: `senderPublicKey` was an ES256 `CryptoKey` exported
+ * as a JWK; it is now the sender's ML-DSA-65 public key raw bytes, carried as
+ * `senderMlDsaPublicKey` (standard Base64). Synchronous.
+ */
+export function buildCommentSignableBody({
   messageId,
   senderPublicKey,
   hkdfSalt,
   encryptedContent,
 }: {
   messageId: string;
-  senderPublicKey: CryptoKey;
+  senderPublicKey: MlDsaPublicKey;
   hkdfSalt: Uint8Array<ArrayBuffer>;
   encryptedContent: ManifestEncryptedContent;
-}): Promise<CommentSignableBody> {
+}): CommentSignableBody {
   return {
     version: COMMENT_VERSION,
     wrap: COMMENT_WRAP,
     messageId,
-    senderPublicJwk: await exportCryptoKeyAsJwk(senderPublicKey),
+    senderMlDsaPublicKey: mlDsaPublicKeyToBase64(senderPublicKey),
     salt: bytesToBase64(hkdfSalt),
     encryptedContent: encryptedContentToSignableBody(encryptedContent),
   };
 }
 
-export async function signCommentPayload(
+/**
+ * Serialize a signed comment payload (signature + signable body).
+ *
+ * Signature change vs v1: ES256 `CryptoKey` → ML-DSA-65 secret key bytes;
+ * synchronous (noble). Proposal: `signCommentPayloadMlDsa` — name kept for
+ * call-site continuity.
+ */
+export function signCommentPayload(
   signableBody: CommentSignableBody,
-  senderSigningPrivateKey: CryptoKey,
-): Promise<string> {
-  const senderSignature = await signCanonicalBody(
-    senderSigningPrivateKey,
+  senderMlDsaPrivateKey: MlDsaPrivateKey,
+): string {
+  const senderSignature = signCanonicalBodyWithMlDsa(
+    senderMlDsaPrivateKey,
     signableBody,
   );
   return JSON.stringify({ senderSignature, ...signableBody });
 }
 
 /**
- * Encrypt a comment under the parent message DEK (HKDF-derived).
- * Only the author's own key-manifest shard and private key are required.
+ * Encrypt a comment under the parent message DEK (HKDF-derived — unchanged by
+ * the v10 migration). Only the author's own key-manifest shard and ML-KEM
+ * secret key are required.
+ *
+ * Signature change vs v1: `recipientPrivateKey` (ECDH `CryptoKey`) → the
+ * author's ML-KEM-768 secret key; `senderPublicKey` (ES256 `CryptoKey`) →
+ * ML-DSA-65 public key bytes; `senderSigningPrivateKey` (ES256) → ML-DSA-65
+ * secret key bytes.
  */
 export async function encryptCommentWithMessageKey(
   commentText: string,
   messageId: string,
   access: ParentMessageAccess,
   recipientKeyId: string,
-  recipientPrivateKey: CryptoKey,
-  senderPublicKey: CryptoKey,
-  senderSigningPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
+  senderPublicKey: MlDsaPublicKey,
+  senderMlDsaPrivateKey: MlDsaPrivateKey,
   getManifestEntry: KeyManifestLookup,
 ): Promise<string> {
   const rawDek = await decryptParentMessageDekFromAccess(
     access,
     recipientKeyId,
-    recipientPrivateKey,
+    mlKemPrivateKey,
     getManifestEntry,
   );
   const hkdfSalt = generateCommentHkdfSalt();
   const commentKey = await deriveCommentKeyFromDek(rawDek, hkdfSalt);
   const encryptedContent = await encryptCommentBody(commentKey, commentText);
-  const signableBody = await buildCommentSignableBody({
+  const signableBody = buildCommentSignableBody({
     messageId,
     senderPublicKey,
     hkdfSalt,
     encryptedContent,
   });
-  return signCommentPayload(signableBody, senderSigningPrivateKey);
+  return signCommentPayload(signableBody, senderMlDsaPrivateKey);
 }
 
 /**
  * Decrypt a comment using the parent message DEK.
+ *
+ * Signature change vs v1: the recipient's ECDH `CryptoKey` is replaced by the
+ * recipient's ML-KEM-768 secret key.
  */
 export async function decryptComment(
   payloadJson: string,
   messageId: string,
   access: ParentMessageAccess,
   recipientKeyId: string,
-  recipientPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
   getManifestEntry: KeyManifestLookup,
 ): Promise<string> {
   const payload = parseBaseJsonObjectOrThrow(
@@ -207,12 +243,12 @@ export async function decryptComment(
     throw new Error('Comment messageId does not match the parent message.');
   }
 
-  await verifyCommentSignature(payload);
+  verifyCommentSignature(payload);
 
   const rawDek = await decryptParentMessageDekFromAccess(
     access,
     recipientKeyId,
-    recipientPrivateKey,
+    mlKemPrivateKey,
     getManifestEntry,
   );
   const commentKey = await deriveCommentKeyFromDek(
@@ -226,14 +262,20 @@ export async function decryptComment(
   );
 }
 
-export async function getCommentAuthorKeyIdFromPayload(
+/**
+ * Comment author address: SHA-256 thumbprint of the ML-DSA-65 public key
+ * carried in the payload (v10 identity addressing). Synchronous.
+ */
+export function getCommentAuthorKeyIdFromPayload(
   payload: string,
-): Promise<string | null> {
+): string | null {
   try {
     const parsed = parseBaseJsonObjectOrThrow(
       payload,
     ) as unknown as CommentPayload;
-    return ecPublicJwkThumbprintSha256(parsed.senderPublicJwk);
+    return mlDsaPublicKeyKeyId(
+      mlDsaPublicKeyFromBase64(parsed.senderMlDsaPublicKey),
+    );
   } catch {
     return null;
   }
