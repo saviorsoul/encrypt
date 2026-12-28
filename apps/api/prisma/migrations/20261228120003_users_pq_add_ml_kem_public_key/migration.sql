@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "ml_kem_public_key" TEXT NOT NULL;

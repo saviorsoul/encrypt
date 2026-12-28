@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "binding_credential" TEXT NOT NULL;

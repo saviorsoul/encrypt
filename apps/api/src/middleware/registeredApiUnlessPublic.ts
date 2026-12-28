@@ -1,26 +1,9 @@
 import type { Middleware } from 'koa';
 import { API_PATH } from '@/config.js';
 import {
-  isAuthOnlyPostFriendInvitationAccept,
-  isPublicGetFriendInvitation,
-} from '@/routes/friendInvitationRouteAccess.js';
-
-const PUBLIC_API_ROUTES: Array<{ method: string; path: string }> = [
-  { method: 'GET', path: `${API_PATH}/health` },
-  { method: 'POST', path: `${API_PATH}/auth/challenge` },
-];
-
-function isPublicApiRoute(method: string, path: string): boolean {
-  if (
-    PUBLIC_API_ROUTES.some(
-      (route) => route.method === method && route.path === path,
-    )
-  ) {
-    return true;
-  }
-
-  return isPublicGetFriendInvitation(method, path);
-}
+  isAuthOnlyApiRoute,
+  isPublicApiRoute,
+} from '@/routes/apiRouteAccess.js';
 
 /** Apply registered-user check to protected /api routes (after authenticate). */
 export function registeredApiUnlessPublic(
@@ -35,7 +18,7 @@ export function registeredApiUnlessPublic(
       await next();
       return;
     }
-    if (isAuthOnlyPostFriendInvitationAccept(ctx.method, ctx.path)) {
+    if (isAuthOnlyApiRoute(ctx.method, ctx.path)) {
       await next();
       return;
     }

@@ -20,9 +20,6 @@ vi.mock('@/config.js', () => ({
 
 vi.mock('@/contexts/users/index.js', () => ({
   assertUsersRegistered: vi.fn(),
-  userRepository: {
-    findPublicKeysByKeyIds: vi.fn(),
-  },
 }));
 
 vi.mock(
@@ -44,7 +41,6 @@ vi.mock(
 describe('handleCreateFriendshipRequest', () => {
   const command = {
     requesterKeyId: 'requester-key',
-    requesterPublicKey: 'requester-public-key',
     targetKeyId: 'target-key',
     invitationToken: 'token-1',
   };

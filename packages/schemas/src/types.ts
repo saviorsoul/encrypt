@@ -18,13 +18,9 @@ export type CreateShareBatchRequest = {
   shares: CreateShareRequest[];
 };
 
-export type RegisterUserRequest = {
-  publicKey: {
-    kty: 'EC';
-    crv: 'P-256';
-    x: string;
-    y: string;
-  };
+export type AccountKeysBody = {
+  mlKemPublicKey: string;
+  bindingCredential: string;
 };
 
 export type AuthHeadersWire = {

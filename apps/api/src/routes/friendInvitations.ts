@@ -24,16 +24,6 @@ function readAuthenticatedKeyId(ctx: {
   return keyId;
 }
 
-function readAuthenticatedPublicKey(ctx: {
-  state: { authenticatedPublicKey?: string };
-}): string {
-  const publicKey = ctx.state.authenticatedPublicKey;
-  if (!publicKey) {
-    throw unauthorized('Authentication is required.');
-  }
-  return publicKey;
-}
-
 export function createFriendInvitationsRouter(): Router {
   const router = new Router({ prefix: API_PATH });
 
@@ -42,10 +32,8 @@ export function createFriendInvitationsRouter(): Router {
     validateBody('createFriendInvitationBody'),
     async (ctx) => {
       const inviterKeyId = readAuthenticatedKeyId(ctx);
-      const inviterPublicKey = readAuthenticatedPublicKey(ctx);
       const invitation = await handleCreateFriendInvitation({
         inviterKeyId,
-        inviterPublicKey,
       });
       ctx.status = 201;
       ctx.body = invitation;
@@ -73,12 +61,10 @@ export function createFriendInvitationsRouter(): Router {
     validateBody('acceptFriendInvitationBody'),
     async (ctx) => {
       const inviteeKeyId = readAuthenticatedKeyId(ctx);
-      const inviteePublicKey = readAuthenticatedPublicKey(ctx);
       const token = ctx.params.token;
       ctx.body = await handleAcceptFriendInvitation({
         token,
         inviteeKeyId,
-        inviteePublicKey,
       });
     },
   );

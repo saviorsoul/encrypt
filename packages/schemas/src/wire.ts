@@ -12,16 +12,15 @@ import {
   MANIFEST_SHARE_VERSION,
   MANIFEST_SHARE_WRAP,
 } from '@encrypt/core/constants/manifestShare';
-import {
-  EC_P256_COORD_BASE64URL_LENGTH,
-  EC_P256_COORD_BASE64URL_PATTERN,
-} from '@encrypt/core/crypto/ecPublicKey';
 import { ML_DSA_KEY_ID_BASE64URL_LENGTH } from '@encrypt/core/crypto/pq/pqIdentity';
 import {
   ML_DSA_65_PUBLIC_KEY_BYTES,
   ML_DSA_65_SIGNATURE_MAX_BYTES,
 } from '@encrypt/core/crypto/pq/pqMlDsa';
-import { ML_KEM_768_CIPHERTEXT_BYTES } from '@encrypt/core/crypto/pq/pqMlKem';
+import {
+  ML_KEM_768_CIPHERTEXT_BYTES,
+  ML_KEM_768_PUBLIC_KEY_BYTES,
+} from '@encrypt/core/crypto/pq/pqMlKem';
 import {
   DEFAULT_INBOX_LIMIT,
   MAX_BASE64_FIELD_LENGTH,
@@ -70,6 +69,18 @@ export const ML_KEM_CIPHERTEXT_BASE64_PATTERN = `^[A-Za-z0-9+/]{${
   ML_KEM_CIPHERTEXT_BASE64_LENGTH - 1
 }}=$`;
 
+/**
+ * Standard base64 length for a fixed-width ML-KEM-768 public key
+ * (1184 B → 1580 chars, exactly one '=' pad since 1184 mod 3 = 2).
+ */
+export const ML_KEM_PUBLIC_KEY_BASE64_LENGTH =
+  4 * Math.ceil(ML_KEM_768_PUBLIC_KEY_BYTES / 3);
+
+/** Standard base64 pattern for a fixed-width ML-KEM-768 public key. */
+export const ML_KEM_PUBLIC_KEY_BASE64_PATTERN = `^[A-Za-z0-9+/]{${
+  ML_KEM_PUBLIC_KEY_BASE64_LENGTH - 1
+}}=$`;
+
 export const authNonceWireProperty = {
   type: 'string',
   minLength: AUTH_NONCE_WIRE_LENGTH,
@@ -116,6 +127,14 @@ export const kemCiphertextProperty = {
   pattern: ML_KEM_CIPHERTEXT_BASE64_PATTERN,
 } as const;
 
+/** ML-KEM-768 public key as standard base64 (fixed width, FIPS 203). */
+export const kemPublicKeyProperty = {
+  type: 'string',
+  minLength: ML_KEM_PUBLIC_KEY_BASE64_LENGTH,
+  maxLength: ML_KEM_PUBLIC_KEY_BASE64_LENGTH,
+  pattern: ML_KEM_PUBLIC_KEY_BASE64_PATTERN,
+} as const;
+
 export const authHeadersWireSchema = {
   type: 'object',
   additionalProperties: false,
@@ -127,27 +146,6 @@ export const authHeadersWireSchema = {
     nonce: authNonceWireProperty,
     signature: mlDsaSignatureProperty,
   },
-} as const;
-
-const ecP256CoordProperty = {
-  type: 'string',
-  minLength: EC_P256_COORD_BASE64URL_LENGTH,
-  maxLength: EC_P256_COORD_BASE64URL_LENGTH,
-  pattern: EC_P256_COORD_BASE64URL_PATTERN,
-} as const;
-
-const ecPublicJwkProperties = {
-  kty: { type: 'string', const: 'EC' },
-  crv: { type: 'string', const: 'P-256' },
-  x: ecP256CoordProperty,
-  y: ecP256CoordProperty,
-} as const;
-
-export const ecPublicJwkSchema = {
-  type: 'object',
-  additionalProperties: false,
-  required: ['kty', 'crv', 'x', 'y'],
-  properties: ecPublicJwkProperties,
 } as const;
 
 export const encryptedContentSchema = {
@@ -295,12 +293,13 @@ export const createShareBatchRequestSchema = {
   },
 } as const;
 
-export const registerUserRequestSchema = {
+export const accountKeysBodySchema = {
   type: 'object',
   additionalProperties: false,
-  required: ['publicKey'],
+  required: ['mlKemPublicKey', 'bindingCredential'],
   properties: {
-    publicKey: ecPublicJwkSchema,
+    mlKemPublicKey: kemPublicKeyProperty,
+    bindingCredential: mlDsaSignatureProperty,
   },
 } as const;
 

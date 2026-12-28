@@ -1,0 +1,1 @@
+ALTER TABLE "users" ADD COLUMN "ml_dsa_public_key" TEXT NOT NULL;

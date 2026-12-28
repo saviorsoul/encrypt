@@ -1,6 +1,5 @@
 export type {
-  EcPublicKey,
-  RegisterUserInput,
+  RegisterKeysInput,
   UserRepository,
 } from './domain/ports/UserRepository.js';
 export {
@@ -13,7 +12,5 @@ export { assertUsersRegistered } from './application/services/assertUsersRegiste
 export { assertCurrentUserRegistered } from './application/services/assertCurrentUserRegistered.js';
 export { handleClearAccount } from './application/commands/clearAccount/clearAccount.handler.js';
 export type { ClearAccountCommand } from './application/commands/clearAccount/clearAccount.handler.js';
-export {
-  ensureRegisteredAfterFriendship,
-  ensureRegisteredAfterFriendshipPair,
-} from './application/services/ensureRegisteredAfterFriendship.js';
+export { handleRegisterKeys } from './application/commands/registerKeys/registerKeys.handler.js';
+export type { RegisterKeysCommand } from './application/commands/registerKeys/registerKeys.handler.js';

@@ -7,9 +7,9 @@ import {
 
 const prismaMocks = vi.hoisted(() => ({
   user: {
-    create: vi.fn(),
     findUnique: vi.fn(),
     findMany: vi.fn(),
+    upsert: vi.fn(),
     updateMany: vi.fn(),
   },
 }));
@@ -33,24 +33,50 @@ describe('userRepository inactive accounts', () => {
     expect(result.size).toBe(0);
     expect(prismaMocks.user.findMany).toHaveBeenCalledWith({
       where: { keyId: { in: ['inactive-key'] }, status: USER_STATUS_ACTIVE },
-      select: { keyId: true, publicKey: true },
+      select: { keyId: true, mlDsaPublicKey: true },
     });
   });
 
-  it('rejects creating a new account with an inactive key', async () => {
+  it('rejects registering keys with an inactive key', async () => {
     prismaMocks.user.findUnique.mockResolvedValue({
       status: USER_STATUS_INACTIVE,
     });
 
     await expect(
-      userRepository.registerIfAbsent({
+      userRepository.registerKeys({
         keyId: 'inactive-key',
-        publicKey: { x: 'x', y: 'y' },
+        mlDsaPublicKey: 'ml-dsa-public-key',
+        mlKemPublicKey: 'ml-kem-public-key',
+        bindingCredential: 'binding-credential',
       }),
     ).rejects.toMatchObject({
       status: 403,
       message: 'This key cannot be used to create a new account.',
     });
-    expect(prismaMocks.user.create).not.toHaveBeenCalled();
+    expect(prismaMocks.user.upsert).not.toHaveBeenCalled();
+  });
+
+  it('updates key material for an existing active account', async () => {
+    prismaMocks.user.findUnique.mockResolvedValue({
+      status: USER_STATUS_ACTIVE,
+    });
+    prismaMocks.user.upsert.mockResolvedValue(undefined);
+
+    await userRepository.registerKeys({
+      keyId: 'active-key',
+      mlDsaPublicKey: 'ml-dsa-public-key',
+      mlKemPublicKey: 'rotated-ml-kem-public-key',
+      bindingCredential: 'rotated-binding-credential',
+    });
+
+    expect(prismaMocks.user.upsert).toHaveBeenCalledWith({
+      where: { keyId: 'active-key' },
+      create: expect.objectContaining({ keyId: 'active-key' }),
+      update: {
+        mlDsaPublicKey: 'ml-dsa-public-key',
+        mlKemPublicKey: 'rotated-ml-kem-public-key',
+        bindingCredential: 'rotated-binding-credential',
+      },
+    });
   });
 });

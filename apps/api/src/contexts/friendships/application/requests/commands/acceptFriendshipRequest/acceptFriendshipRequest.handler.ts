@@ -1,20 +1,17 @@
 import { badRequest, notFound } from '@/lib/httpError.js';
 import { FRIENDSHIP_REQUEST_PENDING } from '@/contexts/friendships/domain/constants.js';
 import { assertDistinctKeyIds } from '@/contexts/friendships/application/services/friendshipAssertions.js';
-import { userRepository } from '@/contexts/users/index.js';
-import { ensureRegisteredAfterFriendshipPair } from '@/contexts/users/index.js';
 import { friendshipRepository } from '@/contexts/friendships/infrastructure/prismaFriendshipRepository.js';
 
 export type AcceptFriendshipRequestCommand = {
   requesterKeyId: string;
   targetKeyId: string;
-  targetPublicKey: string;
 };
 
 export async function handleAcceptFriendshipRequest(
   command: AcceptFriendshipRequestCommand,
 ) {
-  const { requesterKeyId, targetKeyId, targetPublicKey } = command;
+  const { requesterKeyId, targetKeyId } = command;
   assertDistinctKeyIds(requesterKeyId, targetKeyId);
 
   const pending = await friendshipRepository.findFriendshipRequest(
@@ -32,26 +29,11 @@ export async function handleAcceptFriendshipRequest(
     );
   }
 
-  const requesterPublicKeys = await userRepository.findPublicKeysByKeyIds([
-    requesterKeyId,
-  ]);
-  const requesterPublicKey = requesterPublicKeys.get(requesterKeyId);
-  if (!requesterPublicKey) {
-    throw badRequest('Friendship requester is not registered.');
-  }
-
   await friendshipRepository.establishMutualFriendship(
     requesterKeyId,
     targetKeyId,
     invitationToken,
     targetKeyId,
-  );
-
-  await ensureRegisteredAfterFriendshipPair(
-    requesterKeyId,
-    requesterPublicKey,
-    targetKeyId,
-    targetPublicKey,
   );
 
   return { status: 'accepted' as const };

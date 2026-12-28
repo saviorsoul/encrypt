@@ -19,7 +19,7 @@ Some deployments — including production — need **open registration**: any ho
 | Value                     | Mode              | Behavior                                                            |
 | ------------------------- | ----------------- | ------------------------------------------------------------------- |
 | `true` or unset (default) | Invitational-only | [ADR 0022](./0022-registration-via-friendship.md) registration gate |
-| `false`                   | Open              | Auto-register authenticated keys on first protected request         |
+| `false`                   | Open              | Key upload without a friendship precondition                        |
 
 Default is **`true`** when unset so existing deployments keep invitation-only behavior without configuration.
 
@@ -27,12 +27,9 @@ The flag applies to **any environment** (local, staging, production). The same e
 
 ### Middleware
 
-[`requireRegisteredUser(feedInvitationalOnly)`](../../apps/api/src/middleware/requireRegisteredUser.ts) runs after `authenticate()` on protected `/api` routes (unchanged route classes from ADR 0022):
+[`requireRegisteredUser()`](../../apps/api/src/middleware/requireRegisteredUser.ts) runs after `authenticate()` on protected `/api` routes. Since [0028](./0028-registration-via-key-upload.md) the gate is **mode-agnostic**: `assertCurrentUserRegistered(keyId)` → `400 Unknown user keyId` when the key has no `users` row, in both modes. The mode flag decides only whether key upload (`POST /api/account/keys`) requires a prior friendship.
 
-- **Invitational-only:** `assertCurrentUserRegistered(keyId)` → `400 Unknown user keyId` when absent.
-- **Open:** `userRepository.registerIfAbsent({ keyId, publicKey })` from auth headers before the handler runs.
-
-Public routes (health, challenge, read invitation by token) and **invitation accept** skip the registration gate: invitation accept still requires authentication, but not a prior `users` row.
+Public routes (health, challenge, read invitation by token), **invitation accept**, and **key upload** (`POST /api/account/keys`) skip the registration gate: invitation accept and key upload require authentication, but not a prior `users` row.
 
 ### Startup observability
 
@@ -49,7 +46,7 @@ When `feedInvitationalOnly` is `false`, [`index.ts`](../../apps/api/src/index.ts
 ### Unchanged in open mode
 
 - Manifest recipient checks on create message/share still require recipient keyIds in `users`.
-- Invitation accept flow and friendship-based registration (`ensureRegisteredAfterFriendship`) remain available in both modes.
+- Invitation accept flow remains available in both modes; friendship-based registration (`ensureRegisteredAfterFriendship`) is removed — registration is key upload in both modes ([0028](./0028-registration-via-key-upload.md)).
 
 ## Consequences
 
@@ -78,6 +75,17 @@ Rejected for v1: extra client round-trip; lazy registration in middleware is suf
 ### Expose mode on `GET /api/health`
 
 Rejected: health is public and should stay minimal; operators configure the server env directly.
+
+## Changes
+
+### 2026-12-28 — [0028](./0028-registration-via-key-upload.md)
+
+| Topic                   | As accepted                                                                               | Current                                                                                                                                                                                  |
+| ----------------------- | ----------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Open-mode registration  | `registerIfAbsent({ keyId, publicKey })` from auth headers on the first protected request | **Explicit key upload:** `POST /api/account/keys` — the binding credential cannot be derived from headers; clients automate the upload on first launch or after `400 Unknown user keyId` |
+| `requireRegisteredUser` | Mode-dependent; open mode auto-registers                                                  | Asserts the `users` row in **both** modes; the mode flag moves into the upload handler (friendship precondition)                                                                         |
+| Mode semantics          | Open = no invitation required; invitational-only = ADR 0022 gate                          | Unchanged — open still means no friendship precondition for registration; end users see no registration step because clients automate it                                                 |
+| Auth-only routes        | Invitation accept                                                                         | Invitation accept + `POST /api/account/keys`                                                                                                                                             |
 
 ## References
 

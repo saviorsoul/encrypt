@@ -27,13 +27,7 @@ import {
 import { requestApp } from './requestApp.js';
 
 const userRepoMocks = vi.hoisted(() => ({
-  findRegisteredKeyIds: vi.fn(),
   findStatuses: vi.fn(),
-  register: vi.fn(),
-  registerIfAbsent: vi.fn(),
-  exists: vi.fn(),
-  findPublicKeysByKeyIds: vi.fn(),
-  markInactive: vi.fn(),
 }));
 
 vi.mock('@/contexts/users/infrastructure/prismaUserRepository.js', () => ({
@@ -49,14 +43,12 @@ function createTestMaterial() {
   };
 }
 
-function createRegisteredGateProbeApp(feedInvitationalOnly = true): Koa {
+function createRegisteredGateProbeApp(): Koa {
   const app = new Koa();
   app.use(errorHandler());
   app.use(bodyParser());
   app.use(authenticate());
-  app.use(
-    registeredApiUnlessPublic(requireRegisteredUser(feedInvitationalOnly)),
-  );
+  app.use(registeredApiUnlessPublic(requireRegisteredUser()));
   app.use((ctx) => {
     ctx.body = { ok: true };
   });
@@ -70,20 +62,14 @@ async function mintNonce(keyId: string): Promise<string> {
   return challenge.nonce;
 }
 
-async function authorizedGet(
-  app: Koa,
-  path: string,
-  material: Awaited<ReturnType<typeof createTestMaterial>>,
+type TestMaterial = Awaited<ReturnType<typeof createTestMaterial>>;
+
+function authHeaders(
+  material: TestMaterial,
   nonce: string,
-) {
-  const request = { method: 'GET', path, query: null };
-  const timeSlot = computeAuthTimeSlot();
-  const signature = await signAuthProof(
-    material.signingKey,
-    material.keyId,
-    { timeSlot, nonce },
-    request,
-  );
+  timeSlot: number,
+  signature: string,
+): Record<string, string> {
   const proof = authHeadersToRecord({
     keyId: material.keyId,
     publicKey: formatAuthPublicKeyWire(material.publicKey),
@@ -91,17 +77,49 @@ async function authorizedGet(
     nonce,
     signature,
   });
+  return {
+    [AUTH_HEADER_KEY_ID]: proof[AUTH_HEADER_KEY_ID]!,
+    [AUTH_HEADER_PUBLIC_KEY]: proof[AUTH_HEADER_PUBLIC_KEY]!,
+    [AUTH_HEADER_TIME_SLOT]: proof[AUTH_HEADER_TIME_SLOT]!,
+    [AUTH_HEADER_NONCE]: proof[AUTH_HEADER_NONCE]!,
+    [AUTH_HEADER_SIGNATURE]: proof[AUTH_HEADER_SIGNATURE]!,
+  };
+}
+
+async function signedRequest(
+  app: Koa,
+  method: 'GET' | 'POST' | 'DELETE',
+  path: string,
+  material: TestMaterial,
+  nonce: string,
+  body?: unknown,
+) {
+  const timeSlot = computeAuthTimeSlot();
+  const signature = await signAuthProof(
+    material.signingKey,
+    material.keyId,
+    { timeSlot, nonce },
+    { method, path, query: null, body: body ?? null },
+  );
+  const headers = authHeaders(material, nonce, timeSlot, signature);
+  if (body !== undefined) {
+    headers['content-type'] = 'application/json';
+  }
   return requestApp(app, {
-    method: 'GET',
+    method,
     path,
-    headers: {
-      [AUTH_HEADER_KEY_ID]: proof[AUTH_HEADER_KEY_ID]!,
-      [AUTH_HEADER_PUBLIC_KEY]: proof[AUTH_HEADER_PUBLIC_KEY]!,
-      [AUTH_HEADER_TIME_SLOT]: proof[AUTH_HEADER_TIME_SLOT]!,
-      [AUTH_HEADER_NONCE]: proof[AUTH_HEADER_NONCE]!,
-      [AUTH_HEADER_SIGNATURE]: proof[AUTH_HEADER_SIGNATURE]!,
-    },
+    headers,
+    body: body === undefined ? undefined : JSON.stringify(body),
   });
+}
+
+async function authorizedGet(
+  app: Koa,
+  path: string,
+  material: TestMaterial,
+  nonce: string,
+) {
+  return signedRequest(app, 'GET', path, material, nonce);
 }
 
 describe('registered user gate middleware', () => {
@@ -120,23 +138,6 @@ describe('registered user gate middleware', () => {
 
     expect(response.status).toBe(400);
     expect(response.body).toContain(`Unknown user keyId: ${material.keyId}`);
-  });
-
-  it('auto-registers authenticated key when feed is not invitational-only', async () => {
-    const app = createRegisteredGateProbeApp(false);
-    const material = createTestMaterial();
-    userRepoMocks.registerIfAbsent.mockResolvedValue(undefined);
-    const nonce = await mintNonce(material.keyId);
-
-    const response = await authorizedGet(app, '/api/inbox', material, nonce);
-
-    expect(response.status).toBe(200);
-    expect(JSON.parse(response.body)).toEqual({ ok: true });
-    expect(userRepoMocks.registerIfAbsent).toHaveBeenCalledWith({
-      keyId: material.keyId,
-      publicKey: formatAuthPublicKeyWire(material.publicKey),
-    });
-    expect(userRepoMocks.findStatuses).not.toHaveBeenCalled();
   });
 
   it('returns 403 for authenticated but inactive key on protected routes', async () => {
@@ -173,41 +174,33 @@ describe('registered user gate middleware', () => {
     userRepoMocks.findStatuses.mockResolvedValue(new Map());
     const nonce = await mintNonce(material.keyId);
 
-    const timeSlot = computeAuthTimeSlot();
-    const path = '/api/friend-invitations/test-token/accept';
-    const request = {
-      method: 'POST',
-      path,
-      query: null,
-      body: {},
-    };
-    const signature = await signAuthProof(
-      material.signingKey,
-      material.keyId,
-      { timeSlot, nonce },
-      request,
-    );
-    const proof = authHeadersToRecord({
-      keyId: material.keyId,
-      publicKey: formatAuthPublicKeyWire(material.publicKey),
-      timeSlot,
+    const response = await signedRequest(
+      app,
+      'POST',
+      '/api/friend-invitations/test-token/accept',
+      material,
       nonce,
-      signature,
-    });
+      {},
+    );
 
-    const response = await requestApp(app, {
-      method: 'POST',
-      path,
-      headers: {
-        [AUTH_HEADER_KEY_ID]: proof[AUTH_HEADER_KEY_ID]!,
-        [AUTH_HEADER_PUBLIC_KEY]: proof[AUTH_HEADER_PUBLIC_KEY]!,
-        [AUTH_HEADER_TIME_SLOT]: proof[AUTH_HEADER_TIME_SLOT]!,
-        [AUTH_HEADER_NONCE]: proof[AUTH_HEADER_NONCE]!,
-        [AUTH_HEADER_SIGNATURE]: proof[AUTH_HEADER_SIGNATURE]!,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({}),
-    });
+    expect(response.status).toBe(200);
+    expect(userRepoMocks.findStatuses).not.toHaveBeenCalled();
+  });
+
+  it('skips registration gate for account keys upload (auth-only)', async () => {
+    const app = createRegisteredGateProbeApp();
+    const material = createTestMaterial();
+    userRepoMocks.findStatuses.mockResolvedValue(new Map());
+    const nonce = await mintNonce(material.keyId);
+
+    const response = await signedRequest(
+      app,
+      'POST',
+      '/api/account/keys',
+      material,
+      nonce,
+      {},
+    );
 
     expect(response.status).toBe(200);
     expect(userRepoMocks.findStatuses).not.toHaveBeenCalled();
@@ -219,41 +212,14 @@ describe('registered user gate middleware', () => {
     userRepoMocks.findStatuses.mockResolvedValue(new Map());
     const nonce = await mintNonce(material.keyId);
 
-    const timeSlot = computeAuthTimeSlot();
-    const path = '/api/account';
-    const request = {
-      method: 'DELETE',
-      path,
-      query: null,
-      body: {},
-    };
-    const signature = await signAuthProof(
-      material.signingKey,
-      material.keyId,
-      { timeSlot, nonce },
-      request,
-    );
-    const proof = authHeadersToRecord({
-      keyId: material.keyId,
-      publicKey: formatAuthPublicKeyWire(material.publicKey),
-      timeSlot,
+    const response = await signedRequest(
+      app,
+      'DELETE',
+      '/api/account',
+      material,
       nonce,
-      signature,
-    });
-
-    const response = await requestApp(app, {
-      method: 'DELETE',
-      path,
-      headers: {
-        [AUTH_HEADER_KEY_ID]: proof[AUTH_HEADER_KEY_ID]!,
-        [AUTH_HEADER_PUBLIC_KEY]: proof[AUTH_HEADER_PUBLIC_KEY]!,
-        [AUTH_HEADER_TIME_SLOT]: proof[AUTH_HEADER_TIME_SLOT]!,
-        [AUTH_HEADER_NONCE]: proof[AUTH_HEADER_NONCE]!,
-        [AUTH_HEADER_SIGNATURE]: proof[AUTH_HEADER_SIGNATURE]!,
-        'content-type': 'application/json',
-      },
-      body: JSON.stringify({}),
-    });
+      {},
+    );
 
     expect(response.status).toBe(400);
     expect(response.body).toContain(`Unknown user keyId: ${material.keyId}`);
