@@ -21,7 +21,7 @@ import {
 } from 'react-router-dom';
 import { useAuth } from '@/hooks/useAuth.ts';
 import { useKeysContext } from '@/hooks/useKeysContext.ts';
-import { formatEcPublicKeyText } from '@/crypto/ecPublicKey.ts';
+import { publicKeyMaterialToText } from '@encrypt/core/crypto/pq/pqPublicKeyMaterial';
 import { nameInitial } from '@/utils/nameInitial.ts';
 import { CleanDataDialog } from '@/components/shared/CleanDataDialog.tsx';
 import { PublicKeyDialog } from '@/components/shared/PublicKeyDialog.tsx';
@@ -46,17 +46,19 @@ export function AppLayout() {
   const { user, logout, loginNotice, clearLoginNotice } = useAuth();
   const { storagePersistenceAtRisk } = useStoragePersistence();
   const { protocolHandlerAtRisk } = useProtocolHandler();
-  const { publicKeyJwk } = useKeysContext();
+  const { senderMaterial } = useKeysContext();
   const navigate = useNavigate();
   const location = useLocation();
   const [mobileNavOpen, setMobileNavOpen] = useState(false);
   const [publicKeyDialogOpen, setPublicKeyDialogOpen] = useState(false);
   const [cleanDataDialogOpen, setCleandataDialogOpen] = useState(false);
 
-  const publicKeyJwkText = useMemo(
-    () => (publicKeyJwk ? formatEcPublicKeyText(publicKeyJwk) : ''),
-    [publicKeyJwk],
-  );
+  const publicKeyJwkText = useMemo(() => {
+    if (!senderMaterial) {
+      return '';
+    }
+    return publicKeyMaterialToText(senderMaterial);
+  }, [senderMaterial]);
 
   const handleCloseMobileNav = useCallback(() => {
     setMobileNavOpen(false);

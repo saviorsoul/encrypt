@@ -7,14 +7,13 @@ import {
 import type { DemoParentFeedMessage } from '@/crypto/demoFeedCommentPoC.ts';
 import {
   deriveAesGcmKekFromHkdfMaterial,
-  deriveEcdhSharedSecretBits,
   encryptManifestWithPerRecipientKek,
-  exportCryptoKeyAsJwk,
-  generateManifestEphemeralAgreementKeyPair,
+  encapsulateMlKemForRecipients,
   importSharedSecretAsHkdfKeyMaterial,
   recipientsIncludingSender,
   type ManifestRecipientKeys,
   type ManifestRecipientKeysWithKek,
+  type PerRecipientKemEncapsulation,
 } from '@/crypto/manifestEncrypt.ts';
 import {
   decryptDekFromManifestPayload,
@@ -22,6 +21,9 @@ import {
 } from '@/crypto/manifestDecrypt.ts';
 import { signManifestShareBody } from '@/crypto/manifestShare.ts';
 import { verifyManifestSignature } from '@/crypto/manifestSign.ts';
+import { manifestKekHkdfInfo } from '@encrypt/core/crypto/kekBinding';
+import { mlDsaPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import type { MlKemSharedSecret } from '@encrypt/core/crypto/pq/pqMlKem';
 import type {
   ManifestShareSignableBody,
   ManifestShareWirePayload,
@@ -31,11 +33,6 @@ import {
   MANIFEST_SHARE_WRAP,
 } from '@/constants/manifestShare.ts';
 import { assembleShareExportPayloadJson } from '@/crypto/exportFeedMessage.ts';
-import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPrivateJwk,
-  slimEcPublicJwk,
-} from '@/crypto/jwkThumbprint.ts';
 import { assertUploadedPrivateKeyMatchesKeyId } from '@/crypto/privateKeyMaterial.ts';
 import {
   isPrivateKeyFileSelectionCancelled,
@@ -46,11 +43,23 @@ import { bytesToBase64 } from '@/utils/bytes.ts';
 import { stringifyManifestPayloadForDisplay } from '@/utils/formatManifestJsonForDisplay.ts';
 import { joinLinesWithPaddedIndices } from '@/utils/joinLinesWithPaddedIndices.ts';
 
-export type ShareEcdheSharedSecretExample = {
+/** Copy a KEM secret into a standalone ArrayBuffer for WebCrypto digest. */
+function kemSecretBuffer(secret: MlKemSharedSecret): ArrayBuffer {
+  return secret.slice().buffer as ArrayBuffer;
+}
+
+/**
+ * Share v2 step 2 example: one recipient's ML-KEM-768 encapsulation.
+ *
+ * Proposal: rename from `ShareEcdheSharedSecretExample` — the sharer
+ * re-encapsulates fresh KEM ciphertexts per new recipient; there is no
+ * ephemeral ECDH key pair (ADR 0024).
+ */
+export type ShareKemEncapsulationExample = {
   recipientLabel: string;
-  ephemeralPrivateJwk: string;
-  recipientPublicJwk: string;
-  sharedSecretBase64: string;
+  recipientMlKemPublicKeyBase64: string;
+  kemCiphertextBase64: string;
+  kemSharedSecretBase64: string;
 };
 
 export type ShareImportHkdfMaterialExample = {
@@ -76,20 +85,43 @@ export type ShareRewrapDekExample = {
 
 type ShareBusyStep =
   | 'deriveDek'
-  | 'ecdhe'
+  /**
+   * Proposal: rename from `'ecdhe'` — step 2 is now ML-KEM encapsulation
+   * (kept short; the step-UI busy key).
+   */
+  | 'kem'
   | 'hkdfImport'
   | 'deriveKek'
   | 'rewrapDek'
   | 'assemble'
   | 'sign';
 
+/**
+ * v10 share step-by-step flow (ADR 0024 / plan §6.3):
+ *
+ * 1. Recover the parent DEK through the sharer's own shard (ML-KEM decapsulation)
+ * 2. Fresh ML-KEM encapsulation per new recipient + sharer (replaces ECDH)
+ * 3. KEM secret → HKDF key material (unchanged)
+ * 4. HKDF-expand → per-recipient KEK + random salt (unchanged)
+ * 5. AES-GCM re-wrap the DEK (shards gain `kemCiphertext`)
+ * 6. Share v2 signable body (`sharerMlDsaPublicKey`; no ephemeral key)
+ * 7. ML-DSA-65 signature over the share body (replaces ES256)
+ */
 export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
   const keys = useKeysContext();
   const mockExternal = useContext(MockExternalRecipientContext);
 
   const rawDekRef = useRef<ArrayBuffer | null>(null);
-  const ephemeralAgreementRef = useRef<CryptoKeyPair | null>(null);
-  const sharedSecretsRef = useRef<ArrayBuffer[] | null>(null);
+  /**
+   * ML-KEM encapsulations from step 2 (ciphertext + shared secret per
+   * recipient, including the sharer). Replaces the v9
+   * `ephemeralAgreementRef` + `sharedSecretsRef` pair.
+   *
+   * Proposal: `kemEncapsulationsRef` — kept as the step-2 cache.
+   */
+  const kemEncapsulationsRef = useRef<Array<
+    ManifestRecipientKeys & PerRecipientKemEncapsulation
+  > | null>(null);
   const hkdfMaterialKeysRef = useRef<CryptoKey[] | null>(null);
   const kekSetupsRef = useRef<ManifestRecipientKeysWithKek[] | null>(null);
   const keyManifestRef = useRef<KeyManifestMap | null>(null);
@@ -98,13 +130,12 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
 
   const [dekOutput, setDekOutput] = useState('');
   const [parentVerified, setParentVerified] = useState(false);
-  const [ecdheEphemeralPrivateJwkOutput, setEcdheEphemeralPrivateJwkOutput] =
-    useState('');
-  const [ecdheEphemeralPublicJwkOutput, setEcdheEphemeralPublicJwkOutput] =
-    useState('');
-  const [ecdheOutput, setEcdheOutput] = useState('');
-  const [ecdheSharedSecretExample, setEcdheSharedSecretExample] =
-    useState<ShareEcdheSharedSecretExample | null>(null);
+  /** Per-recipient KEM ciphertexts (Base64 lines) — go into the share shards. */
+  const [kemCiphertextOutput, setKemCiphertextOutput] = useState('');
+  /** Per-recipient KEM shared secrets (Base64 lines) — HKDF input, never stored. */
+  const [kemSharedSecretOutput, setKemSharedSecretOutput] = useState('');
+  const [kemEncapsulationExample, setKemEncapsulationExample] =
+    useState<ShareKemEncapsulationExample | null>(null);
   const [hkdfMaterialOutput, setHkdfMaterialOutput] = useState('');
   const [importHkdfMaterialExample, setImportHkdfMaterialExample] =
     useState<ShareImportHkdfMaterialExample | null>(null);
@@ -132,10 +163,9 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
 
   const demoReady = Boolean(demo);
   const keysReady = Boolean(
-    keys?.publicKey &&
-    keys?.publicKeyJwk &&
+    keys?.senderIdentity &&
     mockRecipients.length === MOCK_EXTERNAL_RECIPIENT_COUNT &&
-    mockRecipients.every((r) => r.publicKey && r.keyId),
+    mockRecipients.every((r) => r.mlKemPublicKey && r.keyId),
   );
   const keysLoading =
     Boolean(keys?.loading ?? true) || Boolean(mockExternal?.loading ?? true);
@@ -181,14 +211,12 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
     clearFromDeriveKek();
   }, [clearFromDeriveKek]);
 
-  const clearFromEcdhe = useCallback(() => {
-    ephemeralAgreementRef.current = null;
-    sharedSecretsRef.current = null;
+  const clearFromKemEncapsulation = useCallback(() => {
+    kemEncapsulationsRef.current = null;
     allRecipientsRef.current = null;
-    setEcdheEphemeralPrivateJwkOutput('');
-    setEcdheEphemeralPublicJwkOutput('');
-    setEcdheOutput('');
-    setEcdheSharedSecretExample(null);
+    setKemCiphertextOutput('');
+    setKemSharedSecretOutput('');
+    setKemEncapsulationExample(null);
     clearFromHkdfImport();
   }, [clearFromHkdfImport]);
 
@@ -196,8 +224,8 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
     rawDekRef.current = null;
     setDekOutput('');
     setParentVerified(false);
-    clearFromEcdhe();
-  }, [clearFromEcdhe]);
+    clearFromKemEncapsulation();
+  }, [clearFromKemEncapsulation]);
 
   const runDeriveDek = useCallback(async () => {
     clearError();
@@ -213,7 +241,8 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
     try {
       const parentPayload = demo.parentPayload;
       const parentManifest = parseManifestPayload(parentPayload);
-      await verifyManifestSignature(parentManifest);
+      // v10: ML-DSA-65 verification — synchronous, fail-closed.
+      verifyManifestSignature(parentManifest);
       setParentVerified(true);
 
       await withUploadedPrivateKey(async (material) => {
@@ -223,10 +252,12 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
           'Uploaded private key does not match your stored public key.',
         );
 
+        // v10: the sharer unwraps their own shard through ML-KEM
+        // decapsulation of the shard's `kemCiphertext`.
         const rawDek = await decryptDekFromManifestPayload(
           parentPayload,
           material.keyId,
-          material.ecdhPrivateKey,
+          material.mlKemPrivateKey,
         );
         rawDekRef.current = rawDek;
         setDekOutput(bytesToBase64(new Uint8Array(rawDek)));
@@ -245,92 +276,93 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
     }
   }, [demo, clearFromDeriveDek, clearError]);
 
-  const runEcdhe = useCallback(async () => {
+  /**
+   * Step 2: fresh ML-KEM-768 encapsulation per new recipient + sharer.
+   *
+   * Proposal: rename from `runEcdhe` — share v2 re-encapsulates with
+   * `ML-KEM.Encaps`; there is no ephemeral agreement key pair (ADR 0024).
+   */
+  const runKemEncapsulation = useCallback(async () => {
     clearError();
-    clearFromEcdhe();
+    clearFromKemEncapsulation();
 
-    if (!keys?.publicKey) {
+    const senderIdentity = keys?.senderIdentity;
+    if (!senderIdentity) {
       setError('Keys are not ready.');
-      setErrorStep('ecdhe');
+      setErrorStep('kem');
       return;
     }
 
     if (!rawDekRef.current) {
       setError('Derive the message DEK first (step 1).');
-      setErrorStep('ecdhe');
+      setErrorStep('kem');
       return;
     }
 
     if (mockRecipients.length !== MOCK_EXTERNAL_RECIPIENT_COUNT) {
       setError('Mock recipients are not ready.');
-      setErrorStep('ecdhe');
+      setErrorStep('kem');
       return;
     }
 
-    setBusyStep('ecdhe');
+    setBusyStep('kem');
     try {
       const allRecipients = await recipientsIncludingSender(
-        mockRecipients.map(({ keyId, publicKey }) => ({ keyId, publicKey })),
-        keys.publicKey,
+        mockRecipients.map(({ keyId, mlKemPublicKey }) => ({
+          keyId,
+          mlKemPublicKey,
+        })),
+        senderIdentity,
       );
       allRecipientsRef.current = allRecipients;
 
-      const ephemeral = await generateManifestEphemeralAgreementKeyPair();
-      ephemeralAgreementRef.current = ephemeral;
-      const bitsList = await Promise.all(
-        allRecipients.map((r) =>
-          deriveEcdhSharedSecretBits(r.publicKey, ephemeral.privateKey),
-        ),
+      const encapsulations = encapsulateMlKemForRecipients(allRecipients);
+      kemEncapsulationsRef.current = encapsulations;
+
+      const ciphertextLines = encapsulations.map((encapsulation) =>
+        bytesToBase64(encapsulation.kemCiphertext),
       );
-      sharedSecretsRef.current = bitsList;
+      const sharedSecretLines = encapsulations.map((encapsulation) =>
+        bytesToBase64(encapsulation.kemSharedSecret),
+      );
+      setKemCiphertextOutput(joinLinesWithPaddedIndices(ciphertextLines));
+      setKemSharedSecretOutput(joinLinesWithPaddedIndices(sharedSecretLines));
 
       const firstRecipient = mockRecipients[0];
-      const [privateJwk, publicJwk, recipientPublicJwk] = await Promise.all([
-        crypto.subtle.exportKey('jwk', ephemeral.privateKey),
-        crypto.subtle.exportKey('jwk', ephemeral.publicKey),
-        firstRecipient
-          ? crypto.subtle.exportKey('jwk', firstRecipient.publicKey)
-          : Promise.resolve(null),
-      ]);
-      const slimPrivateJwk = slimEcPrivateJwk(privateJwk);
-      const slimPublicJwk = slimEcPublicJwk(publicJwk);
-      setEcdheEphemeralPrivateJwkOutput(
-        JSON.stringify(slimPrivateJwk, null, 2),
-      );
-      setEcdheEphemeralPublicJwkOutput(JSON.stringify(slimPublicJwk, null, 2));
-      const lines = bitsList.map((bits) => bytesToBase64(new Uint8Array(bits)));
-      setEcdheOutput(joinLinesWithPaddedIndices(lines));
-
-      const firstSecret = bitsList[0];
-      if (firstRecipient && firstSecret && recipientPublicJwk) {
-        setEcdheSharedSecretExample({
+      const firstEncapsulation = encapsulations[0];
+      if (firstRecipient && firstEncapsulation) {
+        setKemEncapsulationExample({
           recipientLabel: '001',
-          ephemeralPrivateJwk: JSON.stringify(slimPrivateJwk, null, 2),
-          recipientPublicJwk: JSON.stringify(
-            slimEcPublicJwk(recipientPublicJwk),
-            null,
-            2,
+          recipientMlKemPublicKeyBase64: bytesToBase64(
+            firstRecipient.mlKemPublicKey,
           ),
-          sharedSecretBase64: bytesToBase64(new Uint8Array(firstSecret)),
+          kemCiphertextBase64: bytesToBase64(firstEncapsulation.kemCiphertext),
+          kemSharedSecretBase64: bytesToBase64(
+            firstEncapsulation.kemSharedSecret,
+          ),
         });
       }
     } catch (e) {
-      clearFromEcdhe();
-      setError(e instanceof Error ? e.message : 'ECDHE failed.');
-      setErrorStep('ecdhe');
+      clearFromKemEncapsulation();
+      setError(e instanceof Error ? e.message : 'ML-KEM encapsulation failed.');
+      setErrorStep('kem');
     } finally {
       setBusyStep(null);
     }
-  }, [keys, mockRecipients, clearFromEcdhe, clearError]);
+  }, [keys, mockRecipients, clearFromKemEncapsulation, clearError]);
 
   const runImportHkdfMaterial = useCallback(async () => {
     clearError();
     clearFromHkdfImport();
 
-    const secrets = sharedSecretsRef.current;
+    const encapsulations = kemEncapsulationsRef.current;
     const allRecipients = allRecipientsRef.current;
-    if (!secrets || !allRecipients || secrets.length !== allRecipients.length) {
-      setError('Run the ECDHE step first (step 2).');
+    if (
+      !encapsulations ||
+      !allRecipients ||
+      encapsulations.length !== allRecipients.length
+    ) {
+      setError('Run the ML-KEM encapsulation step first (step 2).');
       setErrorStep('hkdfImport');
       return;
     }
@@ -338,25 +370,32 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
     setBusyStep('hkdfImport');
     try {
       const materials = await Promise.all(
-        secrets.map((shared) => importSharedSecretAsHkdfKeyMaterial(shared)),
+        encapsulations.map((encapsulation) =>
+          importSharedSecretAsHkdfKeyMaterial(encapsulation.kemSharedSecret),
+        ),
       );
       hkdfMaterialKeysRef.current = materials;
 
       const digestLines = await Promise.all(
-        secrets.map(async (shared) => {
-          const digest = await crypto.subtle.digest('SHA-256', shared);
+        encapsulations.map(async (encapsulation) => {
+          const digest = await crypto.subtle.digest(
+            'SHA-256',
+            kemSecretBuffer(encapsulation.kemSharedSecret),
+          );
           return bytesToBase64(new Uint8Array(digest));
         }),
       );
       setHkdfMaterialOutput(joinLinesWithPaddedIndices(digestLines));
 
-      const firstRecipient = mockRecipients[0];
-      const firstSecret = secrets[0];
-      if (firstRecipient && firstSecret) {
-        const digest = await crypto.subtle.digest('SHA-256', firstSecret);
+      const firstEncapsulation = encapsulations[0];
+      if (firstEncapsulation) {
+        const digest = await crypto.subtle.digest(
+          'SHA-256',
+          kemSecretBuffer(firstEncapsulation.kemSharedSecret),
+        );
         setImportHkdfMaterialExample({
           recipientLabel: '001',
-          sharedSecretBase64: bytesToBase64(new Uint8Array(firstSecret)),
+          sharedSecretBase64: bytesToBase64(firstEncapsulation.kemSharedSecret),
           hkdfMaterialFingerprintBase64: bytesToBase64(new Uint8Array(digest)),
         });
       }
@@ -369,17 +408,18 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
     } finally {
       setBusyStep(null);
     }
-  }, [mockRecipients, clearFromHkdfImport, clearError]);
+  }, [clearFromHkdfImport, clearError]);
 
   const runDeriveKeks = useCallback(async () => {
     clearError();
     clearFromDeriveKek();
 
     const materials = hkdfMaterialKeysRef.current;
-    const secrets = sharedSecretsRef.current;
+    const encapsulations = kemEncapsulationsRef.current;
     const allRecipients = allRecipientsRef.current;
     if (
       !materials ||
+      !encapsulations ||
       !allRecipients ||
       materials.length !== allRecipients.length
     ) {
@@ -390,16 +430,30 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
 
     setBusyStep('deriveKek');
     try {
+      const senderIdentity = keys?.senderIdentity;
+      if (!senderIdentity) {
+        setError('Keys are not ready.');
+        setErrorStep('deriveKek');
+        return;
+      }
       const perRecipientKek = await Promise.all(
-        materials.map((hkdfKeyMaterial) =>
+        materials.map((hkdfKeyMaterial, i) =>
+          // ADR 0027: bind each KEK to the share wrap context
+          // (sharer → new recipient).
           deriveAesGcmKekFromHkdfMaterial(hkdfKeyMaterial, {
+            info: manifestKekHkdfInfo(
+              senderIdentity.keyId,
+              allRecipients[i].keyId,
+            ),
             extractable: true,
           }),
         ),
       );
 
-      kekSetupsRef.current = allRecipients.map((r, i) => ({
-        ...r,
+      kekSetupsRef.current = encapsulations.map((encapsulation, i) => ({
+        keyId: encapsulation.keyId,
+        mlKemPublicKey: encapsulation.mlKemPublicKey,
+        kemCiphertext: encapsulation.kemCiphertext,
         ...perRecipientKek[i],
       }));
 
@@ -413,11 +467,13 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
       setHkdfSaltOutput(joinLinesWithPaddedIndices(saltLines));
       setAesKekOutput(joinLinesWithPaddedIndices(keyLines));
 
-      const firstRecipient = mockRecipients[0];
       const firstKek = perRecipientKek[0];
-      const firstSecret = secrets?.[0];
-      if (firstRecipient && firstKek && firstSecret) {
-        const digest = await crypto.subtle.digest('SHA-256', firstSecret);
+      const firstEncapsulation = encapsulations[0];
+      if (firstKek && firstEncapsulation) {
+        const digest = await crypto.subtle.digest(
+          'SHA-256',
+          kemSecretBuffer(firstEncapsulation.kemSharedSecret),
+        );
         setDeriveKekExample({
           recipientLabel: '001',
           hkdfMaterialFingerprintBase64: bytesToBase64(new Uint8Array(digest)),
@@ -432,7 +488,7 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
     } finally {
       setBusyStep(null);
     }
-  }, [mockRecipients, clearFromDeriveKek, clearError]);
+  }, [keys, clearFromDeriveKek, clearError]);
 
   const runRewrapDek = useCallback(async () => {
     clearError();
@@ -496,16 +552,10 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
       return;
     }
 
-    const sharerPublicKey = keys?.publicKey;
-    const ephemeralAgreement = ephemeralAgreementRef.current;
+    const senderIdentity = keys?.senderIdentity;
     const keyManifest = keyManifestRef.current;
-    if (!sharerPublicKey) {
+    if (!senderIdentity) {
       setError('Keys are not ready.');
-      setErrorStep('assemble');
-      return;
-    }
-    if (!ephemeralAgreement?.publicKey) {
-      setError('Run the ECDHE step first (step 2).');
       setErrorStep('assemble');
       return;
     }
@@ -517,17 +567,16 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
 
     setBusyStep('assemble');
     try {
-      const sharerPublicJwk = await exportCryptoKeyAsJwk(sharerPublicKey);
-      const ephemeralPublicKey = await exportCryptoKeyAsJwk(
-        ephemeralAgreement.publicKey,
-      );
-
+      // v10 share v2: the sharer's ML-DSA-65 public key replaces the v1
+      // `sharerPublicJwk` (ECDH JWK) and the ephemeral agreement public key
+      // disappears (ML-KEM encapsulations live in the shards).
       const signableBody: ManifestShareSignableBody = {
         version: MANIFEST_SHARE_VERSION,
         wrap: MANIFEST_SHARE_WRAP,
         parentMessageId: demo.messageId,
-        sharerPublicJwk,
-        ephemeralPublicKey,
+        sharerMlDsaPublicKey: mlDsaPublicKeyToBase64(
+          senderIdentity.mlDsaPublicKey,
+        ),
       };
       signableBodyRef.current = signableBody;
 
@@ -554,10 +603,10 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
       return;
     }
 
-    const sharerPublicKeyJwk = keys?.publicKeyJwk;
+    const senderIdentity = keys?.senderIdentity;
     const signableBody = signableBodyRef.current;
     const keyManifest = keyManifestRef.current;
-    if (!sharerPublicKeyJwk) {
+    if (!senderIdentity) {
       setError('Keys are not ready.');
       setErrorStep('sign');
       return;
@@ -578,14 +627,14 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
       await withUploadedPrivateKey(async (material) => {
         assertUploadedPrivateKeyMatchesKeyId(
           material,
-          await ecPublicJwkThumbprintSha256(
-            slimEcPublicJwk(sharerPublicKeyJwk),
-          ),
+          senderIdentity.keyId,
           'Uploaded private key does not match your stored public key.',
         );
 
-        const sharerSignature = await signManifestShareBody(
-          material.ecdsaSignPrivateKey,
+        // v10: ML-DSA-65 (FIPS 204) signing — synchronous, over the canonical
+        // body `{version, wrap, parentMessageId, sharerMlDsaPublicKey}`.
+        const sharerSignature = signManifestShareBody(
+          material.mlDsaSignPrivateKey,
           signableBody,
         );
         setSharerSignatureOutput(sharerSignature);
@@ -624,10 +673,9 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
     keysReady,
     dekOutput,
     parentVerified,
-    ecdheEphemeralPrivateJwkOutput,
-    ecdheEphemeralPublicJwkOutput,
-    ecdheOutput,
-    ecdheSharedSecretExample,
+    kemCiphertextOutput,
+    kemSharedSecretOutput,
+    kemEncapsulationExample,
     hkdfMaterialOutput,
     importHkdfMaterialExample,
     hkdfSaltOutput,
@@ -645,14 +693,16 @@ export function useShareFeedMessageSteps(demo: DemoParentFeedMessage | null) {
     errorStep,
     busyStep,
     runDeriveDek,
-    runEcdhe,
+    /** Proposal: rename from `runEcdhe` — v10 step 2 is ML-KEM encapsulation. */
+    runKemEncapsulation,
     runImportHkdfMaterial,
     runDeriveKeks,
     runRewrapDek,
     runAssembleShare,
     runSignShare,
-    canRunEcdhe: Boolean(dekOutput),
-    canRunImportHkdfMaterial: Boolean(ecdheOutput),
+    /** Proposal: rename from `canRunEcdhe`. */
+    canRunKemEncapsulation: Boolean(dekOutput),
+    canRunImportHkdfMaterial: Boolean(kemSharedSecretOutput),
     canRunDeriveKek: Boolean(hkdfMaterialOutput),
     canRunRewrapDek: Boolean(aesKekOutput),
     canRunAssemble: Boolean(encryptedDekOutput),

@@ -8,7 +8,6 @@ import {
   encryptCopiedMessageForRecipient,
   saveTrayEncryptToOneToOneThread,
 } from '@/crypto/trayEncryptCopiedMessage.ts';
-import { ecPublicJwkThumbprintSha256 } from '@/crypto/jwkThumbprint.ts';
 import { assertUploadedPrivateKeyMatchesKeyId } from '@/crypto/privateKeyMaterial.ts';
 import {
   isPrivateKeyFileSelectionCancelled,
@@ -84,7 +83,8 @@ export function useElectronEncryptPlaintextMessage() {
         return false;
       }
 
-      if (!keys?.publicKey || !keys?.publicKeyJwk) {
+      const senderIdentity = keys?.senderIdentity;
+      if (!senderIdentity) {
         await revealWindow();
         const message = 'Keys are not ready yet.';
         showSnackbar('error', message);
@@ -102,7 +102,7 @@ export function useElectronEncryptPlaintextMessage() {
         await withUploadedPrivateKey(async (material) => {
           assertUploadedPrivateKeyMatchesKeyId(
             material,
-            await ecPublicJwkThumbprintSha256(keys.publicKeyJwk!),
+            senderIdentity.keyId,
             'Uploaded private key does not match your stored public key.',
           );
 
@@ -110,7 +110,7 @@ export function useElectronEncryptPlaintextMessage() {
             plaintext,
             username,
             material,
-            keys.publicKey!,
+            senderIdentity,
           );
           const savedItem = await saveTrayEncryptToOneToOneThread(result);
           dispatchTrayOneToOneMessageSaved({

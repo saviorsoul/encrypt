@@ -19,8 +19,8 @@ import type { DemoParentFeedMessage } from '@/crypto/demoFeedCommentPoC.ts';
 import {
   useShareFeedMessageSteps,
   type ShareDeriveKekExample,
-  type ShareEcdheSharedSecretExample,
   type ShareImportHkdfMaterialExample,
+  type ShareKemEncapsulationExample,
   type ShareRewrapDekExample,
 } from '@/hooks/useShareFeedMessageSteps.ts';
 import type { CopyState } from '@/types/copyState.ts';
@@ -28,7 +28,7 @@ import { copyTextToClipboard } from '@/utils/copyToClipboard.ts';
 import { stringifyManifestPayloadForDisplay } from '@/utils/formatManifestJsonForDisplay.ts';
 
 export const SHARE_CRYPTO_OVERVIEW =
-  'Sharing re-wraps the parent message DEK for new recipients under a fresh ephemeral ECDHE key pair. The signed share references the parent post by parentMessageId (signed, like comments) - not by embedding the full parent payload. Recipients must already have the parent message in their feed.';
+  'Sharing re-wraps the parent message DEK for new recipients with fresh ML-KEM-768 encapsulations. The signed share references the parent post by parentMessageId (signed, like comments) - not by embedding the full parent payload. Recipients must already have the parent message in their feed.';
 
 const DERIVE_DEK_STEP_DESCRIPTION = (
   <>
@@ -46,20 +46,21 @@ const DERIVE_DEK_STEP_DESCRIPTION = (
   </>
 );
 
-const ECDHE_STEP_DESCRIPTION = (
+const KEM_STEP_DESCRIPTION = (
   <>
-    Generate a fresh ephemeral ECDHE key pair for this share delivery (same as
-    Encrypt{' '}
+    Encapsulate a fresh ML-KEM-768 ciphertext for each new recipient plus
+    yourself as sharer (same as Encrypt{' '}
     <Link component={RouterLink} to={manifestStepHref('encrypt', 2)}>
       step 2
     </Link>
-    ). Derive shared secrets with each new recipient plus yourself as sharer.
-    The ephemeral private key is discarded after the wrap completes.
+    ). ML-KEM encapsulation is randomized and one-way, so there is no sender
+    private key to manage - the ciphertext goes into each recipient&apos;s shard
+    and the shared secret feeds their KEK derivation.
   </>
 );
 
 const IMPORT_HKDF_MATERIAL_STEP_DESCRIPTION =
-  'Step 2 gives each recipient a shared secret, but that secret cannot lock anything by itself. Here, the app keeps it ready for the next step, which will turn it into a real encryption key. Think of it as an unfinished key: step 4 adds a random salt and shapes it into the proper KEK (Key Encryption Key) each recipient needs.';
+  'For each recipient, the app uses HKDF to turn the shared secret from step 2 into a real encryption key. HKDF is a key-derivation function: it takes some input bytes, a random salt, and a context label, and produces a fresh key tied to that label. The ML-KEM secret is already random, so HKDF is not here to improve it — it is here to tie the key to a specific purpose (this algorithm, this sender, this recipient), so a key made for one message or scheme can never be mistaken for another. This step gets the secret ready for HKDF; step 4 adds the random salt and label to produce the actual key. The label is never sent in the message — both sides rebuild it from the signed message and the recipient id.';
 
 const HKDF_STEP_DESCRIPTION =
   'For each recipient, the app finishes the unfinished secret from step 3 and turns it into a real encryption key - the KEK (Key Encryption Key). Recipients already started with different shared secrets in step 2, so each one gets their own KEK. A random salt is also mixed in and saved in the payload so the recipient can rebuild that exact key later. In step 5, that KEK locks the DEK into a package only recipients can open.';
@@ -71,7 +72,7 @@ const ASSEMBLE_SHARE_STEP_DESCRIPTION =
   'Build the share signable body. The key manifest is stored separately and is not signed.';
 
 const SIGN_SHARE_STEP_DESCRIPTION =
-  'Sign the canonical JSON of the share signable body (including parentMessageId) with your long-term ECDSA P-256 private key. Recipients verify sharerSignature before unwrapping their shard. The parent post must already be in the recipient feed.';
+  'Sign the canonical JSON of the share signable body (including parentMessageId) with your long-term ML-DSA-65 private key. Recipients verify sharerSignature before unwrapping their shard. The parent post must already be in the recipient feed.';
 
 function sharePerRecipientLinesLabel(description: string): string {
   const last = String(MOCK_EXTERNAL_RECIPIENT_COUNT).padStart(3, '0');
@@ -108,24 +109,43 @@ function ParentFeedMessagePanel({ demo }: ParentFeedMessagePanelProps) {
   );
 }
 
-function EcdheSharedSecretExampleCaption({
+function KemEncapsulationExampleCaption({
   example,
 }: {
-  example: ShareEcdheSharedSecretExample | null;
+  example: ShareKemEncapsulationExample | null;
 }) {
   const recipientLabel = example?.recipientLabel ?? '001';
-  const ephemeralPrivateJwk = example?.ephemeralPrivateJwk ?? '';
-  const recipientPublicJwk = example?.recipientPublicJwk ?? '';
-  const sharedSecretBase64 = example?.sharedSecretBase64 ?? '';
+  const recipientMlKemPublicKeyBase64 =
+    example?.recipientMlKemPublicKeyBase64 ?? '';
+  const kemCiphertextBase64 = example?.kemCiphertextBase64 ?? '';
+  const kemSharedSecretBase64 = example?.kemSharedSecretBase64 ?? '';
 
   return (
     <StepExampleGrid>
       <StepOutputTextField
-        tooltipMessage="Not saved anywhere. It's discarded after creating the shared secret"
-        label="Ephemeral agreement private key"
-        value={ephemeralPrivateJwk}
+        color="success"
+        tooltipMessage="Included in payload"
+        label={`Recipient ${recipientLabel} public key (ML-KEM-768)`}
+        value={recipientMlKemPublicKeyBase64}
         multiline
-        rows={7}
+        rows={8}
+        fullWidth
+        slotProps={{ input: { readOnly: true } }}
+      />
+      <Typography
+        variant="body2"
+        color="text.secondary"
+        sx={{ textAlign: 'center', px: { md: 0.5 } }}
+      >
+        → ML-KEM encapsulation →
+      </Typography>
+      <StepOutputTextField
+        color="success"
+        tooltipMessage="Included in the recipient's shard"
+        label={`KEM ciphertext (recipient ${recipientLabel})`}
+        value={kemCiphertextBase64}
+        multiline
+        rows={5}
         fullWidth
         slotProps={{ input: { readOnly: true } }}
       />
@@ -137,26 +157,9 @@ function EcdheSharedSecretExampleCaption({
         +
       </Typography>
       <StepOutputTextField
-        color="success"
-        tooltipMessage="Included in payload"
-        label={`Recipient ${recipientLabel} public key (long-term ECDH)`}
-        value={recipientPublicJwk}
-        multiline
-        rows={6}
-        fullWidth
-        slotProps={{ input: { readOnly: true } }}
-      />
-      <Typography
-        variant="body2"
-        color="text.secondary"
-        sx={{ textAlign: 'center', px: { md: 0.5 } }}
-      >
-        → ECDH →
-      </Typography>
-      <StepOutputTextField
         color="error"
         label={`Shared secret (recipient ${recipientLabel})`}
-        value={sharedSecretBase64}
+        value={kemSharedSecretBase64}
         multiline
         minRows={2}
         maxRows={4}
@@ -225,7 +228,7 @@ function DeriveKekExampleCaption({
   return (
     <StepExampleGrid>
       <StepOutputTextField
-        label={`HKDF material (step 3, recipient ${recipientLabel}, SHA-256 of ECDHE secret)`}
+        label={`HKDF material (step 3, recipient ${recipientLabel}, SHA-256 of KEM shared secret)`}
         value={hkdfMaterialFingerprintBase64}
         multiline
         minRows={2}
@@ -244,7 +247,7 @@ function DeriveKekExampleCaption({
       </Typography>
       <StepOutputTextField
         color="success"
-        tooltipMessage="Random salt in HKDF-Extract is standard when input key material may not be uniformly random. ECDH output can be biased; random salt helps extract strong key material from it.<br /><br />Included in payload"
+        tooltipMessage="A fresh random value for each recipient, mixed into HKDF. The ML-KEM secret is already random, so the salt is not here to strengthen it — it is kept as a standard HKDF input and acts as a fresh nonce for each recipient.<br /><br />Included in payload"
         label={`Random HKDF salt (nonce) (recipient ${recipientLabel})`}
         value={hkdfSaltBase64}
         multiline
@@ -436,41 +439,41 @@ const ShareStepsPanel = memo(function ShareStepsPanel({
         <StepActionRow
           content={
             <StepInfoAlert number={2} flow="encrypt">
-              {ECDHE_STEP_DESCRIPTION}
+              {KEM_STEP_DESCRIPTION}
             </StepInfoAlert>
           }
         >
           <Button
             variant="outlined"
             color="success"
-            loading={steps.busyStep === 'ecdhe'}
-            onClick={steps.runEcdhe}
-            disabled={!steps.canRunEcdhe || steps.busyStep !== null}
+            loading={steps.busyStep === 'kem'}
+            onClick={steps.runKemEncapsulation}
+            disabled={!steps.canRunKemEncapsulation || steps.busyStep !== null}
           >
-            ECDHE
+            ML-KEM encapsulation
           </Button>
         </StepActionRow>
-        {steps.error && steps.errorStep === 'ecdhe' && (
+        {steps.error && steps.errorStep === 'kem' && (
           <Typography color="error" variant="body2">
             {steps.error}
           </Typography>
         )}
-        <EcdheSharedSecretExampleCaption
-          example={steps.ecdheSharedSecretExample}
+        <KemEncapsulationExampleCaption
+          example={steps.kemEncapsulationExample}
         />
         <StepOutputTextField
           color="success"
-          tooltipMessage="Included in payload"
-          label="Ephemeral agreement public key"
-          value={steps.ecdheEphemeralPublicJwkOutput}
+          tooltipMessage="Included in each recipient's shard"
+          label={sharePerRecipientLinesLabel('KEM ciphertexts (Base64)')}
+          value={steps.kemCiphertextOutput}
           multiline
-          rows={6}
+          rows={4}
           fullWidth
           slotProps={{ input: { readOnly: true } }}
         />
         <StepOutputTextField
           label={sharePerRecipientLinesLabel('Shared secrets')}
-          value={steps.ecdheOutput}
+          value={steps.kemSharedSecretOutput}
           multiline
           rows={4}
           fullWidth
@@ -508,7 +511,7 @@ const ShareStepsPanel = memo(function ShareStepsPanel({
         />
         <StepOutputTextField
           label={sharePerRecipientLinesLabel(
-            'HKDF material fingerprints (SHA-256 of ECDHE secret)',
+            'HKDF material fingerprints (SHA-256 of KEM shared secret)',
           )}
           value={steps.hkdfMaterialOutput}
           multiline
@@ -586,9 +589,7 @@ const ShareStepsPanel = memo(function ShareStepsPanel({
         )}
         <RewrapDekExampleCaption example={steps.rewrapDekExample} />
         <StepOutputTextField
-          label={sharePerRecipientLinesLabel(
-            'KEK encryption IVs (nonce) (Base64)',
-          )}
+          label={sharePerRecipientLinesLabel('KEK encryption IVs (nonce)')}
           value={steps.encryptedDekIvOutput}
           multiline
           rows={4}
@@ -673,7 +674,7 @@ const ShareStepsPanel = memo(function ShareStepsPanel({
         <StepOutputTextField
           color="success"
           tooltipMessage="Included in payload"
-          label="Sharer signature (Base64, ES256)"
+          label="Sharer signature (Base64, ML-DSA-65)"
           value={steps.sharerSignatureOutput}
           multiline
           rows={3}

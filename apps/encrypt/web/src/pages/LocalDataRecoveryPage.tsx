@@ -9,7 +9,7 @@ import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
 import { Navigate, useNavigate } from 'react-router-dom';
-import { resolveUsernameFromPrivateKeyJwk } from '@/crypto/loginFromPrivateKey.ts';
+import { resolveUsernameFromPrivateKeyEnvelope } from '@/crypto/loginFromPrivateKey.ts';
 import { registerElectronPrivateKeyOnLogin } from '@/crypto/electronSafeStoragePrivateKey.ts';
 import { readPrivateKeyJwkFromFile } from '@/crypto/privateKeyFile.ts';
 import { useAuth } from '@/hooks/useAuth.ts';
@@ -99,17 +99,18 @@ export function LocalDataRecoveryPage() {
     setError(null);
 
     try {
-      const privateJwk = await readPrivateKeyJwkFromFile(privateKeyFile);
-      const result = await resolveUsernameFromPrivateKeyJwk(
-        privateJwk,
+      // v10: the recovery artifact is the ADR 0025 private key envelope.
+      const envelope = await readPrivateKeyJwkFromFile(privateKeyFile);
+      const result = await resolveUsernameFromPrivateKeyEnvelope(
+        envelope,
         trimmed,
       );
 
       if (result.username !== user.username) {
-        await registerElectronPrivateKeyOnLogin(privateJwk);
+        await registerElectronPrivateKeyOnLogin(envelope);
         login(result.username, { existingUser: result.existingUser });
       } else {
-        await registerElectronPrivateKeyOnLogin(privateJwk);
+        await registerElectronPrivateKeyOnLogin(envelope);
       }
 
       window.location.assign('/');

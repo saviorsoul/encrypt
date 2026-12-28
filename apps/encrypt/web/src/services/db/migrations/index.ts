@@ -14,11 +14,15 @@ import type { DbMigration, DbMigrationContext } from './types.ts';
 import { v8MoveSharesToSharesTable } from './v8MoveSharesToSharesTable.ts';
 import { v9RenameSharesMessageIdKey } from './v9RenameSharesMessageIdKey.ts';
 import { v10ArchiveCommentsToOldTable } from './v10ArchiveCommentsToOldTable.ts';
+import { v11ArchiveLegacyV9Data } from './v11ArchiveLegacyV9Data.ts';
+import { v12CatchUpLegacyV9Archive } from './v12CatchUpLegacyV9Archive.ts';
 
 export const DB_MIGRATIONS: readonly DbMigration[] = [
   v8MoveSharesToSharesTable,
   v9RenameSharesMessageIdKey,
   v10ArchiveCommentsToOldTable,
+  v11ArchiveLegacyV9Data,
+  v12CatchUpLegacyV9Archive,
 ];
 
 export function runDbMigrations(ctx: DbMigrationContext): void {

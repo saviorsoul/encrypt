@@ -15,6 +15,7 @@ import {
 } from '@/services/db/storedMessages.ts';
 import { assertUploadedPrivateKeyMatchesKeyId } from '@/crypto/privateKeyMaterial.ts';
 import { withUploadedPrivateKey } from '@/crypto/privateKeyFile.ts';
+import type { MlKemPrivateKey } from '@encrypt/core/crypto/pq/pqMlKem';
 import { logError } from '@/utils/logError.ts';
 import { errorMessage } from '@/utils/errorMessage.ts';
 
@@ -39,7 +40,7 @@ export async function decryptMessageWithUploadedPrivateKey(
     assertUploadedPrivateKeyMatchesKeyId(material, recipientKeyId);
     return decryptWithManifest(
       payload,
-      material.ecdhPrivateKey,
+      material.mlKemPrivateKey,
       recipientKeyId,
     );
   });
@@ -74,7 +75,7 @@ export async function listDecryptableCommentsForMessage(
 async function decryptCommentsWithPrivateKey(
   comments: DecryptableComment[],
   recipientKeyId: string,
-  privateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
   seedMessageCoreById?: Map<string, string>,
 ): Promise<Record<string, MessageDecryptionResult>> {
   const messageCoreById = new Map(seedMessageCoreById);
@@ -97,7 +98,7 @@ async function decryptCommentsWithPrivateKey(
         comment.messageId,
         messageCorePayload,
         recipientKeyId,
-        privateKey,
+        mlKemPrivateKey,
       );
       results[comment.id] = { text, error: null };
     } catch (e) {
@@ -130,7 +131,7 @@ export async function decryptStoredMessageAndCommentsWithUploadedPrivateKey(
       const text = await decryptStoredDeliveryWithPrivateKey(
         message,
         recipientKeyId,
-        material.ecdhPrivateKey,
+        material.mlKemPrivateKey,
       );
       messageResult = { text, error: null };
     } catch (e) {
@@ -158,7 +159,7 @@ export async function decryptStoredMessageAndCommentsWithUploadedPrivateKey(
     const commentResults = await decryptCommentsWithPrivateKey(
       comments,
       recipientKeyId,
-      material.ecdhPrivateKey,
+      material.mlKemPrivateKey,
       messageCoreById,
     );
 
@@ -174,7 +175,7 @@ export type InboxDecryptionResults = {
 async function decryptMessagesWithPrivateKey(
   messages: DecryptableMessage[],
   recipientKeyId: string,
-  privateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
 ): Promise<Record<string, MessageDecryptionResult>> {
   const messageResults: Record<string, MessageDecryptionResult> = {};
 
@@ -183,7 +184,7 @@ async function decryptMessagesWithPrivateKey(
       const text = await decryptStoredDeliveryWithPrivateKey(
         message,
         recipientKeyId,
-        privateKey,
+        mlKemPrivateKey,
       );
       messageResults[message.id] = { text, error: null };
     } catch (e) {
@@ -210,7 +211,7 @@ export async function decryptMessagesWithUploadedPrivateKey(
     return decryptMessagesWithPrivateKey(
       messages,
       recipientKeyId,
-      material.ecdhPrivateKey,
+      material.mlKemPrivateKey,
     );
   });
 }
@@ -225,7 +226,7 @@ export async function decryptMessagesAndCommentsWithUploadedPrivateKey(
     const messageResults = await decryptMessagesWithPrivateKey(
       messages,
       recipientKeyId,
-      material.ecdhPrivateKey,
+      material.mlKemPrivateKey,
     );
     const commentsByMessageId: Record<
       string,
@@ -247,7 +248,7 @@ export async function decryptMessagesAndCommentsWithUploadedPrivateKey(
       commentsByMessageId[message.id] = await decryptCommentsWithPrivateKey(
         comments,
         recipientKeyId,
-        material.ecdhPrivateKey,
+        material.mlKemPrivateKey,
         messageCoreById,
       );
     }
@@ -269,7 +270,7 @@ export async function decryptCommentsWithUploadedPrivateKey(
     return decryptCommentsWithPrivateKey(
       comments,
       recipientKeyId,
-      material.ecdhPrivateKey,
+      material.mlKemPrivateKey,
     );
   });
 }

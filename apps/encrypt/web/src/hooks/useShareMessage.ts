@@ -1,6 +1,5 @@
 import { useCallback, useMemo, useState } from 'react';
 import { useKeysContext } from '@/hooks/useKeysContext.ts';
-import { ecPublicJwkThumbprintSha256 } from '@/crypto/jwkThumbprint.ts';
 import { assertUploadedPrivateKeyMatchesKeyId } from '@/crypto/privateKeyMaterial.ts';
 import {
   isPrivateKeyFileSelectionCancelled,
@@ -58,13 +57,14 @@ export function useShareMessage({
   const keysReady = useMemo(
     () =>
       Boolean(
-        keys?.publicKey &&
-        keys?.publicKeyJwk &&
+        keys?.senderIdentity &&
         !recipientsLoading &&
         recipients.length > 0 &&
-        recipients.every((recipient) => recipient.publicKey && recipient.keyId),
+        recipients.every(
+          (recipient) => recipient.mlKemPublicKey && recipient.keyId,
+        ),
       ),
-    [keys?.publicKey, keys?.publicKeyJwk, recipients, recipientsLoading],
+    [keys?.senderIdentity, recipients, recipientsLoading],
   );
 
   const buildShareDelivery = useCallback(
@@ -79,7 +79,8 @@ export function useShareMessage({
         return null;
       }
 
-      if (!keys?.publicKey || !keys?.publicKeyJwk) {
+      const senderIdentity = keys?.senderIdentity;
+      if (!senderIdentity) {
         setError('Keys are not ready yet.');
         return null;
       }
@@ -92,10 +93,9 @@ export function useShareMessage({
       return withUploadedPrivateKey(async (material) => {
         assertUploadedPrivateKeyMatchesKeyId(
           material,
-          await ecPublicJwkThumbprintSha256(keys.publicKeyJwk!),
+          senderIdentity.keyId,
           'Uploaded private key does not match your stored public key.',
         );
-        const sharerKeyId = material.keyId;
 
         const parentMessage = await getStoredMessageById(parentMessageId);
         if (!parentMessage) {
@@ -124,12 +124,13 @@ export function useShareMessage({
           );
         }
 
+        // v10 share v2: the sharer's v10 identity + ML-KEM/ML-DSA secret keys
+        // replace the v9 ECDH key + ES256 signing key (ADR 0024).
         const { shareCoreJson, keyManifest } = await buildManifestShare(
           parentMessageId,
-          sharerKeyId,
-          material.ecdhPrivateKey,
-          keys.publicKey!,
-          material.ecdsaSignPrivateKey,
+          senderIdentity,
+          material.mlKemPrivateKey,
+          material.mlDsaSignPrivateKey,
           filteredRecipients,
         );
 

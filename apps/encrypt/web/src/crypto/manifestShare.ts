@@ -9,6 +9,9 @@ import {
 } from '@encrypt/core/crypto/manifestShare';
 import { resolveParentMessageAccessFromFeed } from '@encrypt/core/feed/access';
 import type { ParentMessageAccess } from '@encrypt/core/feed/access';
+import type { ManifestSenderIdentity } from '@encrypt/core/types/manifest';
+import type { MlDsaPrivateKey } from '@encrypt/core/crypto/pq/pqMlDsa';
+import type { MlKemPrivateKey } from '@encrypt/core/crypto/pq/pqMlKem';
 import {
   assembleStoredMessagePayloadFromEntry,
   decryptWithManifest,
@@ -38,18 +41,24 @@ async function listDeliveriesForAccess(
   return [parent, ...shares];
 }
 
+/**
+ * Build a share v2 core + key manifest for a stored parent message.
+ *
+ * Signature change vs v1: `sharerKeyId`/`sharerPrivateKey` (ECDH) +
+ * `sharerPublicKey` (ECDH) + `sharerSigningPrivateKey` (ES256) collapse into
+ * the sharer's v10 identity + ML-KEM/ML-DSA secret key bytes (ADR 0024).
+ */
 export async function buildManifestShare(
   parentMessageId: string,
-  sharerKeyId: string,
-  sharerPrivateKey: CryptoKey,
-  sharerPublicKey: CryptoKey,
-  sharerSigningPrivateKey: CryptoKey,
+  sharer: ManifestSenderIdentity,
+  sharerMlKemPrivateKey: MlKemPrivateKey,
+  sharerMlDsaPrivateKey: MlDsaPrivateKey,
   newRecipients: ManifestRecipientKeys[],
 ) {
   const deliveries = await listDeliveriesForAccess(parentMessageId);
   const access = await resolveParentMessageAccessFromFeed(
     parentMessageId,
-    sharerKeyId,
+    sharer.keyId,
     deliveries,
     (messageId, keyId) => getMessageKeyManifestEntry(messageId, keyId),
   );
@@ -60,19 +69,24 @@ export async function buildManifestShare(
   }
   return buildManifestShareWithAccess(
     access,
-    sharerKeyId,
-    sharerPrivateKey,
-    sharerPublicKey,
-    sharerSigningPrivateKey,
+    sharer,
+    sharerMlKemPrivateKey,
+    sharerMlDsaPrivateKey,
     newRecipients,
     (messageId, keyId) => getMessageKeyManifestEntry(messageId, keyId),
   );
 }
 
+/**
+ * Decrypt a stored delivery (message or share) with the recipient's
+ * ML-KEM-768 secret key.
+ *
+ * Signature change vs v1: the recipient's ECDH `CryptoKey` → ML-KEM secret key.
+ */
 export async function decryptStoredDeliveryWithPrivateKey(
   delivery: StoredMessage | StoredShare,
   recipientKeyId: string,
-  recipientPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
 ): Promise<string> {
   if (!isShareDelivery(delivery)) {
     const access = await resolveParentMessageAccess(
@@ -102,7 +116,7 @@ export async function decryptStoredDeliveryWithPrivateKey(
       );
       return decryptWithManifest(
         assembledPayload,
-        recipientPrivateKey,
+        mlKemPrivateKey,
         recipientKeyId,
       );
     }
@@ -113,7 +127,7 @@ export async function decryptStoredDeliveryWithPrivateKey(
       access.deliveryCorePayloadJson,
       access.parentCorePayloadJson,
       recipientKeyId,
-      recipientPrivateKey,
+      mlKemPrivateKey,
       (messageId, keyId) => getMessageKeyManifestEntry(messageId, keyId),
     );
   }
@@ -129,7 +143,7 @@ export async function decryptStoredDeliveryWithPrivateKey(
     delivery.payload,
     parent.payload,
     recipientKeyId,
-    recipientPrivateKey,
+    mlKemPrivateKey,
     (messageId, keyId) => getMessageKeyManifestEntry(messageId, keyId),
   );
 }
@@ -191,7 +205,7 @@ export async function canCommentOnParentMessage(
 export async function decryptParentMessageDekForRecipient(
   parentMessageId: string,
   recipientKeyId: string,
-  recipientPrivateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
 ): Promise<ArrayBuffer> {
   const access = await resolveParentMessageAccess(
     parentMessageId,
@@ -206,7 +220,7 @@ export async function decryptParentMessageDekForRecipient(
   return decryptParentMessageDekFromAccess(
     access,
     recipientKeyId,
-    recipientPrivateKey,
+    mlKemPrivateKey,
     (messageId, keyId) => getMessageKeyManifestEntry(messageId, keyId),
   );
 }

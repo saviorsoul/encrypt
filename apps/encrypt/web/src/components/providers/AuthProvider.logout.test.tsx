@@ -7,6 +7,7 @@ import {
 } from '@/crypto/sessionPrivateKeyStorage.ts';
 import { setSessionPrivateKeyStorageEnabled } from '@/utils/sessionPrivateKeyPreference.ts';
 import { useAuth } from '@/hooks/useAuth.ts';
+import { createTestPrivateKeyMaterial } from '@/test/privateKeyMaterialFixtures.ts';
 
 const clearElectronSafeStoragePrivateKeys = vi.hoisted(() => vi.fn());
 
@@ -34,13 +35,7 @@ describe('AuthProvider logout', () => {
     localStorage.clear();
     clearElectronSafeStoragePrivateKeys.mockClear();
     setSessionPrivateKeyStorageEnabled(true);
-    cachePrivateKeyMaterial({
-      keyId: 'test-key-id',
-      publicKey: { x: 'x', y: 'y' },
-      ecdhPrivateKey: {} as CryptoKey,
-      ecdsaSignPrivateKey: {} as CryptoKey,
-      senderPublicKey: {} as CryptoKey,
-    });
+    cachePrivateKeyMaterial(createTestPrivateKeyMaterial('test-key-id'));
   });
 
   it('clears cached private key material on logout', () => {

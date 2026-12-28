@@ -4,7 +4,6 @@ import {
   encryptWithManifest,
   type ManifestRecipientKeys,
 } from '@/crypto/manifestEncrypt.ts';
-import { ecPublicJwkThumbprintSha256 } from '@/crypto/jwkThumbprint.ts';
 import { assertUploadedPrivateKeyMatchesKeyId } from '@/crypto/privateKeyMaterial.ts';
 import {
   isPrivateKeyFileSelectionCancelled,
@@ -36,25 +35,22 @@ export function useEncryptManifest({
   const keysReady = useMemo(
     () =>
       Boolean(
-        keys?.publicKey &&
-        keys?.publicKeyJwk &&
+        keys?.senderIdentity &&
         !recipientsLoading &&
         recipients.length > 0 &&
-        recipients.every((r) => r.publicKey && r.keyId),
+        recipients.every((r) => r.mlKemPublicKey && r.keyId),
       ),
-    [keys?.publicKey, keys?.publicKeyJwk, recipients, recipientsLoading],
+    [keys?.senderIdentity, recipients, recipientsLoading],
   );
 
   const handleSend = useCallback(async () => {
     setError(null);
 
-    if (!keys?.publicKey || !keys?.publicKeyJwk) {
+    const senderIdentity = keys?.senderIdentity;
+    if (!senderIdentity) {
       setError('Keys are not ready yet.');
       return;
     }
-
-    const senderPublicKey = keys.publicKey;
-    const senderPublicKeyJwk = keys.publicKeyJwk;
 
     if (recipients.length === 0) {
       setError('Select at least one recipient.');
@@ -66,15 +62,17 @@ export function useEncryptManifest({
       await withUploadedPrivateKey(async (material) => {
         assertUploadedPrivateKeyMatchesKeyId(
           material,
-          await ecPublicJwkThumbprintSha256(senderPublicKeyJwk),
+          senderIdentity.keyId,
           'Uploaded private key does not match your stored public key.',
         );
 
+        // v10: sender = v10 identity (ML-DSA-65 + ML-KEM-768 public keys);
+        // signing key = ML-DSA-65 secret key bytes.
         const payload = await encryptWithManifest(
           message,
           recipients,
-          senderPublicKey,
-          material.ecdsaSignPrivateKey,
+          senderIdentity,
+          material.mlDsaSignPrivateKey,
         );
         const savedMessage = await saveStoredMessage(payload);
         setMessage('');

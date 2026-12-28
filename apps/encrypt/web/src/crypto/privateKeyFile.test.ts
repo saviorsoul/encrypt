@@ -1,9 +1,10 @@
 import { describe, expect, it, beforeEach, vi } from 'vitest';
 import * as electronSafeStoragePrivateKey from '@/crypto/electronSafeStoragePrivateKey.ts';
+import { PrivateKeyMismatchError } from '@/crypto/privateKeyMaterial.ts';
 import {
-  PrivateKeyMismatchError,
-  type UploadedPrivateKeyMaterial,
-} from '@/crypto/privateKeyMaterial.ts';
+  createTestPrivateKeyEnvelope,
+  createTestPrivateKeyMaterial,
+} from '@/test/privateKeyMaterialFixtures.ts';
 import * as privateKeyMaterial from '@encrypt/core/crypto/privateKeyMaterial';
 import * as privateKeyJwkPickers from '@encrypt/platform/privateKeyJwkPickers';
 import { withUploadedPrivateKey } from '@/crypto/privateKeyFile.ts';
@@ -14,13 +15,7 @@ import {
 } from '@/crypto/sessionPrivateKeyStorage.ts';
 import { setSessionPrivateKeyStorageEnabled } from '@/utils/sessionPrivateKeyPreference.ts';
 
-const testMaterial = {
-  keyId: 'test-key-id',
-  publicKey: { x: 'x', y: 'y' },
-  ecdhPrivateKey: {} as CryptoKey,
-  ecdsaSignPrivateKey: {} as CryptoKey,
-  senderPublicKey: {} as CryptoKey,
-} satisfies UploadedPrivateKeyMaterial;
+const testMaterial = createTestPrivateKeyMaterial('test-key-id');
 
 describe('withUploadedPrivateKey', () => {
   beforeEach(() => {
@@ -33,7 +28,7 @@ describe('withUploadedPrivateKey', () => {
       'hasPlatformSafeStorageBridge',
     ).mockReturnValue(false);
     vi.spyOn(privateKeyJwkPickers, 'pickPrivateKeyJwkFile').mockResolvedValue(
-      {},
+      createTestPrivateKeyEnvelope(),
     );
   });
 
@@ -41,7 +36,7 @@ describe('withUploadedPrivateKey', () => {
     vi.spyOn(
       privateKeyMaterial,
       'importUploadedPrivateKeyMaterial',
-    ).mockResolvedValue(testMaterial);
+    ).mockReturnValue(testMaterial);
 
     await expect(
       withUploadedPrivateKey(async () => {
@@ -56,7 +51,7 @@ describe('withUploadedPrivateKey', () => {
     vi.spyOn(
       privateKeyMaterial,
       'importUploadedPrivateKeyMaterial',
-    ).mockResolvedValue(testMaterial);
+    ).mockReturnValue(testMaterial);
 
     await withUploadedPrivateKey(async () => 'ok');
 
@@ -67,7 +62,7 @@ describe('withUploadedPrivateKey', () => {
     vi.spyOn(
       privateKeyMaterial,
       'importUploadedPrivateKeyMaterial',
-    ).mockResolvedValue(testMaterial);
+    ).mockReturnValue(testMaterial);
     clearSessionPrivateKeyStorage();
     await withUploadedPrivateKey(async () => 'ok');
     expect(getCachedPrivateKeyMaterial()).toEqual(testMaterial);
@@ -85,7 +80,7 @@ describe('withUploadedPrivateKey', () => {
     vi.spyOn(
       privateKeyMaterial,
       'importUploadedPrivateKeyMaterial',
-    ).mockResolvedValue(testMaterial);
+    ).mockReturnValue(testMaterial);
     clearSessionPrivateKeyStorage();
     await withUploadedPrivateKey(async () => 'ok');
 

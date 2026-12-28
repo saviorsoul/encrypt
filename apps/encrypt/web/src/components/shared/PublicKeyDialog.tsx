@@ -6,17 +6,25 @@ import DialogActions from '@mui/material/DialogActions';
 import DialogContent from '@mui/material/DialogContent';
 import DialogTitle from '@mui/material/DialogTitle';
 import { StepOutputTextField } from '@/components/manifest-steps/StepOutputTextField.tsx';
-import { slimEcPublicJwk } from '@/crypto/ecPublicKey.ts';
+import {
+  parsePublicKeyMaterialText,
+  type PublicKeyMaterial,
+} from '@encrypt/core/crypto/pq/pqPublicKeyMaterial';
 import type { CopyState } from '@/types/copyState.ts';
 import { copyTextToClipboard } from '@/utils/copyToClipboard.ts';
 import { downloadJsonFile } from '@/utils/downloadJson.ts';
-import { parsePublicKeyText } from '@/utils/parsePublicKeyText.ts';
 import { publicKeyDownloadFilename } from '@/utils/privateKeyFilename.ts';
 
 type PublicKeyDialogProps = {
   open: boolean;
   onClose: () => void;
   title: string;
+  /**
+   * v10: public key material JSON (ML-DSA-65 + ML-KEM-768, Base64).
+   *
+   * Proposal: rename prop to `publicKeyMaterialText` — the v9 name described
+   * the EC P-256 JWK text this dialog used to show.
+   */
   publicKeyJwkText: string;
   jwkError?: string | null;
 };
@@ -37,12 +45,12 @@ export function PublicKeyDialog({
         ? 'Copy failed'
         : 'Copy';
 
-  const exportablePublicKeyJwk = useMemo(() => {
-    const parsed = parsePublicKeyText(publicKeyJwkText);
+  const exportablePublicKeyMaterial = useMemo(() => {
+    const parsed = parsePublicKeyMaterialText(publicKeyJwkText);
     if (parsed.ok === false) {
       return null;
     }
-    return slimEcPublicJwk(parsed.jwk);
+    return parsed.material as PublicKeyMaterial;
   }, [publicKeyJwkText]);
 
   const exportFilename = useMemo(() => {
@@ -50,7 +58,7 @@ export function PublicKeyDialog({
     return publicKeyDownloadFilename(username);
   }, [title]);
 
-  const canExport = Boolean(exportablePublicKeyJwk && !jwkError);
+  const canExport = Boolean(exportablePublicKeyMaterial && !jwkError);
 
   const handleClose = useCallback(() => {
     onClose();
@@ -68,24 +76,24 @@ export function PublicKeyDialog({
   }, [publicKeyJwkText]);
 
   const handleExportPublicKey = useCallback(() => {
-    if (!exportablePublicKeyJwk) {
+    if (!exportablePublicKeyMaterial) {
       return;
     }
-    void downloadJsonFile(exportablePublicKeyJwk, exportFilename);
-  }, [exportablePublicKeyJwk, exportFilename]);
+    void downloadJsonFile(exportablePublicKeyMaterial, exportFilename);
+  }, [exportablePublicKeyMaterial, exportFilename]);
 
   return (
     <Dialog open={open} onClose={handleClose} maxWidth="sm" fullWidth>
       <DialogTitle>{title}</DialogTitle>
       <DialogContent>
         <StepOutputTextField
-          label="Public key (x;y)"
+          label="Public key material (JSON)"
           value={publicKeyJwkText}
           slotProps={{
             input: { readOnly: true },
           }}
           multiline
-          rows={2}
+          rows={8}
           fullWidth
           error={Boolean(jwkError)}
           sx={{ mt: 1 }}

@@ -2,32 +2,32 @@ import { useCallback, useEffect, useMemo, useRef } from 'react';
 import { useAuth } from '@/hooks/useAuth.ts';
 import { useKeysContext } from '@/hooks/useKeysContext.ts';
 import { useStoredUsernames } from '@/hooks/useStoredUsernames.ts';
-import { formatEcPublicKeyText } from '@/crypto/ecPublicKey.ts';
-import { ecPublicJwkThumbprintSha256 } from '@/crypto/jwkThumbprint.ts';
+import { publicKeyMaterialToText } from '@encrypt/core/crypto/pq/pqPublicKeyMaterial';
 
 export function ElectronTraySync() {
   const { user } = useAuth();
-  const { publicKeyJwk, loading } = useKeysContext();
+  const { senderIdentity, senderMaterial, loading } = useKeysContext();
   const { usernames, loading: loadingRecipients } = useStoredUsernames();
 
-  const canExportPublicKey = Boolean(user && publicKeyJwk && !loading);
+  const canExportPublicKey = Boolean(user && senderIdentity && !loading);
+  const publicKeyMaterial = senderMaterial;
 
   const publicKeyText = useMemo(() => {
-    if (!canExportPublicKey || !publicKeyJwk) {
+    if (!canExportPublicKey || !publicKeyMaterial) {
       return null;
     }
 
-    return formatEcPublicKeyText(publicKeyJwk);
-  }, [canExportPublicKey, publicKeyJwk]);
+    return publicKeyMaterialToText(publicKeyMaterial);
+  }, [canExportPublicKey, publicKeyMaterial]);
 
   const copyTrayPublicKeyRef = useRef<() => Promise<void>>(async () => {});
 
   const copyTrayPublicKey = useCallback(async () => {
-    if (!canExportPublicKey || !publicKeyJwk) {
+    if (!canExportPublicKey || !publicKeyMaterial) {
       return;
     }
 
-    const text = formatEcPublicKeyText(publicKeyJwk);
+    const text = publicKeyMaterialToText(publicKeyMaterial);
 
     try {
       try {
@@ -39,7 +39,7 @@ export function ElectronTraySync() {
     } catch (caught) {
       console.error('Failed to copy public key from tray.', caught);
     }
-  }, [canExportPublicKey, publicKeyJwk]);
+  }, [canExportPublicKey, publicKeyMaterial]);
 
   useEffect(() => {
     copyTrayPublicKeyRef.current = copyTrayPublicKey;
@@ -59,10 +59,7 @@ export function ElectronTraySync() {
     let cancelled = false;
 
     void (async () => {
-      const keyId =
-        user && publicKeyJwk
-          ? await ecPublicJwkThumbprintSha256(publicKeyJwk)
-          : null;
+      const keyId = user && senderIdentity ? senderIdentity.keyId : null;
       if (cancelled) {
         return;
       }
@@ -78,7 +75,7 @@ export function ElectronTraySync() {
     return () => {
       cancelled = true;
     };
-  }, [canExportPublicKey, publicKeyText, publicKeyJwk, user]);
+  }, [canExportPublicKey, publicKeyText, senderIdentity, user]);
 
   useEffect(() => {
     window.electron?.setTrayRecipients({

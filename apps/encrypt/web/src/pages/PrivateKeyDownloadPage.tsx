@@ -23,7 +23,7 @@ export function PrivateKeyDownloadPage() {
   const {
     loading,
     privateKeySaved,
-    pendingPrivateKeyJwk,
+    pendingPrivateKeyEnvelope,
     ensurePendingPrivateKey,
     downloadPendingPrivateKey,
   } = useKeysContext();
@@ -53,12 +53,12 @@ export function PrivateKeyDownloadPage() {
 
   useEffect(() => {
     if (onboardingStatus !== 'required') return;
-    if (loading || pendingPrivateKeyJwk || privateKeySaved) return;
+    if (loading || pendingPrivateKeyEnvelope || privateKeySaved) return;
     void ensurePendingPrivateKey();
   }, [
     onboardingStatus,
     loading,
-    pendingPrivateKeyJwk,
+    pendingPrivateKeyEnvelope,
     privateKeySaved,
     ensurePendingPrivateKey,
   ]);
@@ -100,7 +100,7 @@ export function PrivateKeyDownloadPage() {
     return <Navigate to="/recover-local-data" replace />;
   }
   const handleDownload = async () => {
-    if (!pendingPrivateKeyJwk) return;
+    if (!pendingPrivateKeyEnvelope) return;
     setDownloading(true);
     try {
       const message = await downloadPendingPrivateKey();
@@ -179,7 +179,7 @@ export function PrivateKeyDownloadPage() {
                 loading ||
                 downloading ||
                 privateKeySaved ||
-                !pendingPrivateKeyJwk
+                !pendingPrivateKeyEnvelope
               }
             >
               {loading

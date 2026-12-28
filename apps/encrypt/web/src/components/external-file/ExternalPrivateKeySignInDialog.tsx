@@ -12,6 +12,7 @@ import {
   lookupPrivateKeyUser,
   completePrivateKeySignIn,
 } from '@/crypto/loginFromPrivateKey.ts';
+import type { PrivateKeyEnvelope } from '@encrypt/core/crypto/pq/pqKeyEnvelope';
 import { useAuth } from '@/hooks/useAuth.ts';
 import { errorMessage } from '@/utils/errorMessage.ts';
 import { usernameFromPrivateKeyFilename } from '@/utils/privateKeyFilename.ts';
@@ -19,7 +20,8 @@ import { useNavigate } from 'react-router-dom';
 
 type ExternalPrivateKeySignInDialogProps = {
   fileName: string;
-  jwk: JsonWebKey;
+  /** v10: ADR 0025 private key envelope (replaces the v9 P-256 JWK). */
+  envelope: PrivateKeyEnvelope;
   onClose: () => void;
   onComplete: () => void;
 };
@@ -28,7 +30,7 @@ type PrivateKeyStep = 'confirm' | 'needsUsername';
 
 export function ExternalPrivateKeySignInDialog({
   fileName,
-  jwk,
+  envelope,
   onClose,
   onComplete,
 }: ExternalPrivateKeySignInDialogProps) {
@@ -39,7 +41,8 @@ export function ExternalPrivateKeySignInDialog({
   const [privateKeyStep, setPrivateKeyStep] =
     useState<PrivateKeyStep>('confirm');
   const [username, setUsername] = useState('');
-  const [pendingJwk, setPendingJwk] = useState<JsonWebKey | null>(null);
+  const [pendingEnvelope, setPendingEnvelope] =
+    useState<PrivateKeyEnvelope | null>(null);
 
   const handleDismiss = useCallback(() => {
     if (busy) {
@@ -49,8 +52,8 @@ export function ExternalPrivateKeySignInDialog({
   }, [busy, onClose]);
 
   const completePrivateKeyLogin = useCallback(
-    async (privateJwk: JsonWebKey, usernameHint?: string) => {
-      await completePrivateKeySignIn(privateJwk, login, usernameHint);
+    async (privateEnvelope: PrivateKeyEnvelope, usernameHint?: string) => {
+      await completePrivateKeySignIn(privateEnvelope, login, usernameHint);
       onComplete();
       navigate('/', { replace: true });
     },
@@ -63,14 +66,14 @@ export function ExternalPrivateKeySignInDialog({
 
     void (async () => {
       try {
-        const lookup = await lookupPrivateKeyUser(jwk);
+        const lookup = await lookupPrivateKeyUser(envelope);
 
         if (lookup.status === 'known') {
-          await completePrivateKeyLogin(jwk);
+          await completePrivateKeyLogin(envelope);
           return;
         }
 
-        setPendingJwk(jwk);
+        setPendingEnvelope(envelope);
         setPrivateKeyStep('needsUsername');
         const guessedUsername = usernameFromPrivateKeyFilename(fileName);
         if (guessedUsername) {
@@ -84,10 +87,10 @@ export function ExternalPrivateKeySignInDialog({
         setBusy(false);
       }
     })();
-  }, [completePrivateKeyLogin, fileName, jwk]);
+  }, [completePrivateKeyLogin, fileName, envelope]);
 
   const handleUsernameSubmit = useCallback(() => {
-    const activeJwk = pendingJwk ?? jwk;
+    const activeEnvelope = pendingEnvelope ?? envelope;
     const trimmed = username.trim();
     if (!trimmed) {
       setError('Enter your username.');
@@ -99,7 +102,7 @@ export function ExternalPrivateKeySignInDialog({
 
     void (async () => {
       try {
-        await completePrivateKeyLogin(activeJwk, trimmed);
+        await completePrivateKeyLogin(activeEnvelope, trimmed);
       } catch (caught) {
         setError(
           errorMessage(caught, 'Could not sign in with that private key.'),
@@ -108,7 +111,7 @@ export function ExternalPrivateKeySignInDialog({
         setBusy(false);
       }
     })();
-  }, [completePrivateKeyLogin, jwk, pendingJwk, username]);
+  }, [completePrivateKeyLogin, envelope, pendingEnvelope, username]);
 
   return (
     <AppDialog open fullWidth maxWidth="xs">

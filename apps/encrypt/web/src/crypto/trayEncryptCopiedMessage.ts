@@ -1,5 +1,6 @@
 import { encryptWithManifest } from '@/crypto/manifestEncrypt.ts';
 import type { UploadedPrivateKeyMaterial } from '@/crypto/privateKeyMaterial.ts';
+import type { ManifestSenderIdentity } from '@/types/manifest.ts';
 import { loadRecipientKeysForUsername } from '@/services/db/storedPublicKeys.ts';
 import {
   oneToOneThreadKey,
@@ -19,7 +20,7 @@ export async function encryptCopiedMessageForRecipient(
   plaintext: string,
   recipientUsername: string,
   material: UploadedPrivateKeyMaterial,
-  senderPublicKey: CryptoKey,
+  sender: ManifestSenderIdentity,
 ): Promise<TrayEncryptCopiedMessageResult> {
   const recipient = await loadRecipientKeysForUsername(recipientUsername);
   if (!recipient) {
@@ -28,11 +29,12 @@ export async function encryptCopiedMessageForRecipient(
 
   const senderKeyId = material.keyId;
 
+  // v10: sender = v10 identity; signing key = ML-DSA-65 secret key bytes.
   const payload = await encryptWithManifest(
     plaintext,
     [recipient],
-    senderPublicKey,
-    material.ecdsaSignPrivateKey,
+    sender,
+    material.mlDsaSignPrivateKey,
   );
 
   const encryptedAt = Date.now();

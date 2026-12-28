@@ -1,9 +1,10 @@
-import React, { useContext, useEffect, useState } from 'react';
+import React, { useContext, useMemo } from 'react';
 import Box from '@mui/material/Box';
 import Chip from '@mui/material/Chip';
 import Tooltip from '@mui/material/Tooltip';
 import Typography from '@mui/material/Typography';
 import LockIcon from '@mui/icons-material/Lock';
+import { bytesToBase64 } from '@encrypt/core/utils/bytes';
 import {
   MOCK_EXTERNAL_RECIPIENT_COUNT,
   MockExternalRecipientContext,
@@ -21,55 +22,21 @@ const monospaceTooltipFieldSx = {
 
 export function MockRecipientsChip() {
   const mockExternal = useContext(MockExternalRecipientContext);
-  const [firstRecipientKeys, setFirstRecipientKeys] = useState<{
-    keyId: string;
-    privateJwk: string;
-    publicJwk: string;
-  } | null>(null);
-  const [prevFirst, setPrevFirst] = useState<
-    NonNullable<typeof mockExternal>['recipients'][number] | undefined
-  >(undefined);
 
-  const first = mockExternal?.recipients[0];
-
-  if (first !== prevFirst) {
-    setPrevFirst(first);
+  // v10: mock recipients carry raw PQ key bytes (no CryptoKey JWK export);
+  // the tooltip shows the first recipient's public material as Base64.
+  // Proposal: rename state to `firstRecipientPublicKeyInfo`.
+  const firstRecipientKeys = useMemo(() => {
+    const first = mockExternal?.recipients[0];
     if (!first) {
-      setFirstRecipientKeys(null);
+      return null;
     }
-  }
-
-  useEffect(() => {
-    if (!first) {
-      return;
-    }
-
-    let cancelled = false;
-
-    void (async () => {
-      try {
-        const [privateJwk, publicJwk] = await Promise.all([
-          crypto.subtle.exportKey('jwk', first.privateKey),
-          crypto.subtle.exportKey('jwk', first.publicKey),
-        ]);
-        if (!cancelled) {
-          setFirstRecipientKeys({
-            keyId: first.keyId,
-            privateJwk: JSON.stringify(privateJwk, null, 2),
-            publicJwk: JSON.stringify(publicJwk, null, 2),
-          });
-        }
-      } catch {
-        if (!cancelled) {
-          setFirstRecipientKeys(null);
-        }
-      }
-    })();
-
-    return () => {
-      cancelled = true;
+    return {
+      keyId: first.keyId,
+      mlDsaPublicKeyBase64: bytesToBase64(first.mlDsaPublicKey),
+      mlKemPublicKeyBase64: bytesToBase64(first.mlKemPublicKey),
     };
-  }, [first]);
+  }, [mockExternal?.recipients]);
 
   const additionalCount = MOCK_EXTERNAL_RECIPIENT_COUNT - 1;
 
@@ -84,16 +51,16 @@ export function MockRecipientsChip() {
         variant="caption"
         sx={{ display: 'block', mt: 1, fontWeight: 600 }}
       >
-        Private key (JWK)
+        ML-DSA-65 public key (Base64)
       </Typography>
       <Box component="span" sx={monospaceTooltipFieldSx}>
-        {firstRecipientKeys.privateJwk}
+        {firstRecipientKeys.mlDsaPublicKeyBase64}
       </Box>
       <Typography variant="caption" sx={{ display: 'block', fontWeight: 600 }}>
-        Public key (JWK)
+        ML-KEM-768 public key (Base64)
       </Typography>
       <Box component="span" sx={monospaceTooltipFieldSx}>
-        {firstRecipientKeys.publicJwk}
+        {firstRecipientKeys.mlKemPublicKeyBase64}
       </Box>
       <Typography variant="caption" sx={{ display: 'block', mt: 0.5 }}>
         {additionalCount > 0

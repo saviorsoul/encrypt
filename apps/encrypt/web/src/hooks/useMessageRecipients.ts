@@ -59,9 +59,9 @@ export function useMessageRecipients() {
   const mockRecipients = useMemo<ManifestRecipientKeys[]>(
     () =>
       mockReady && mockSelected && mockExternal
-        ? mockExternal.recipients.map(({ keyId, publicKey }) => ({
+        ? mockExternal.recipients.map(({ keyId, mlKemPublicKey }) => ({
             keyId,
-            publicKey,
+            mlKemPublicKey,
           }))
         : [],
     [mockExternal, mockReady, mockSelected],

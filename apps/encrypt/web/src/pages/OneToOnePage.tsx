@@ -24,10 +24,11 @@ import {
 import {
   getMessagePartyKeyIdsFromPayload,
   getPeerKeyIdForViewer,
-  resolvePeerPublicJwk,
   messageBelongsToConversation,
   type MessagePartyKeyIds,
 } from '@/crypto/oneToOneMessageParties.ts';
+import type { PublicKeyMaterial } from '@encrypt/core/crypto/pq/pqPublicKeyMaterial';
+import { base64ToBytes } from '@/utils/bytes.ts';
 import {
   getUsernameForKeyId,
   loadStoredPublicKeyMaterialByKeyId,
@@ -36,6 +37,8 @@ import {
 import { loadOneToOneThread } from '@/services/db/storedOneToOneMessages.ts';
 import { errorMessage } from '@/utils/errorMessage.ts';
 import {
+  ONE_TO_ONE_DEFAULT_RECIPIENT_LABEL,
+  pruneStaleLastOneToOneRecipient,
   resolveInitialOneToOneRecipientLabel,
   saveLastOneToOneRecipientUsername,
 } from '@/utils/lastOneToOneRecipient.ts';
@@ -68,7 +71,11 @@ function conversationSwitchedMessage(username: string): string {
 
 type UnknownRecipientDialogState = {
   keyId: string;
-  publicJwk: JsonWebKey;
+  /**
+   * v10: the peer's full public key material (ML-DSA-65 + ML-KEM-768), saved
+   * when the recipient is named. Replaces the v9 single ECDH `publicJwk`.
+   */
+  material: PublicKeyMaterial;
   messageParties?: MessagePartyKeyIds;
   pendingDuplicateMessageId?: string;
 };
@@ -115,8 +122,11 @@ async function findDuplicateInConversation(
 
 export function OneToOnePage() {
   const { user } = useAuth();
-  const { allUsernames, refresh: refreshStoredUsernames } =
-    useStoredUsernames();
+  const {
+    allUsernames,
+    loading: loadingStoredUsernames,
+    refresh: refreshStoredUsernames,
+  } = useStoredUsernames();
   const [partyKeyIds, setPartyKeyIds] = useState<PartyKeyIds>({
     senderKeyId: null,
     recipientKeyId: null,
@@ -204,6 +214,29 @@ export function OneToOnePage() {
   }, []);
 
   useEffect(() => () => clearHighlightTimeout(), [clearHighlightTimeout]);
+
+  // Reconcile the localStorage last-recipient map with the users that actually
+  // have stored keys. The map survives IndexedDB migrations, so after the PQ
+  // archive moved a recipient's record the peer label can still show a name
+  // that no longer resolves to a key. Drop the stale entry and reset the
+  // header — unless the user has since picked a different recipient.
+  useEffect(() => {
+    if (!user?.username || loadingStoredUsernames) {
+      return;
+    }
+
+    const staleRecipient = pruneStaleLastOneToOneRecipient(
+      user.username,
+      allUsernames,
+    );
+    if (staleRecipient === null) {
+      return;
+    }
+
+    setPeerLabel((current) =>
+      current === staleRecipient ? ONE_TO_ONE_DEFAULT_RECIPIENT_LABEL : current,
+    );
+  }, [user?.username, loadingStoredUsernames, allUsernames]);
 
   const applyRecipientSelection = useCallback(
     (username: string) => {
@@ -408,25 +441,31 @@ export function OneToOnePage() {
       if (needsSwitch) {
         const existingUser =
           await loadStoredPublicKeyMaterialByKeyId(targetPeerKeyId);
-        if (!existingUser?.username) {
+
+        // v10: a peer outside the local directory cannot be recovered from
+        // the manifest (no embedded public key — decision D2), so fall back
+        // to selecting the conversation; the compose panel reports the
+        // missing key material.
+        if (!existingUser) {
+          setPeerKeyIdToSelect(targetPeerKeyId);
+          setPendingDuplicateResolution({ messageId: duplicate.id });
+          return true;
+        }
+
+        if (!existingUser.username) {
           if (!viewerKeyId) {
             return false;
-          }
-
-          const publicJwk = await resolvePeerPublicJwk(
-            viewerKeyId,
-            targetPeerKeyId,
-          );
-          if (!publicJwk) {
-            setPeerKeyIdToSelect(targetPeerKeyId);
-            setPendingDuplicateResolution({ messageId: duplicate.id });
-            return true;
           }
 
           setUnknownRecipientError(null);
           setUnknownRecipientDialog({
             keyId: targetPeerKeyId,
-            publicJwk,
+            material: {
+              keyId: existingUser.keyId,
+              mlDsaPublicKey: existingUser.mlDsaPublicKey,
+              mlKemPublicKey: existingUser.mlKemPublicKey,
+              bindingCredential: existingUser.bindingCredential,
+            },
             pendingDuplicateMessageId: duplicate.id,
           });
           return true;
@@ -459,12 +498,12 @@ export function OneToOnePage() {
   );
 
   const handlePeerNeedsName = useCallback(
-    (peer: { keyId: string; publicJwk: JsonWebKey }) => {
+    (peer: { keyId: string; material: PublicKeyMaterial }) => {
       setPeerKeyIdToSelect(null);
       setUnknownRecipientError(null);
       setUnknownRecipientDialog({
         keyId: peer.keyId,
-        publicJwk: peer.publicJwk,
+        material: peer.material,
       });
     },
     [],
@@ -490,23 +529,12 @@ export function OneToOnePage() {
 
       const existingUser = await loadStoredPublicKeyMaterialByKeyId(peerKeyId);
       if (!existingUser?.username) {
-        const publicJwk = await resolvePeerPublicJwk(
-          viewerKeyId,
-          peerKeyId,
-          _payload,
+        // v10: peer keys are never echoed on the wire — an unnamed/unknown
+        // peer must be added via their public key material first.
+        setDecryptError(
+          'Recipient is not in your directory. Add their public key material first.',
         );
-        if (!publicJwk) {
-          setDecryptError('Could not read recipient public key.');
-          return false;
-        }
-
-        setUnknownRecipientError(null);
-        setUnknownRecipientDialog({
-          keyId: peerKeyId,
-          publicJwk,
-          messageParties,
-        });
-        return 'unknown-recipient';
+        return false;
       }
 
       showConversationSwitchedFeedback(existingUser.username);
@@ -671,9 +699,17 @@ export function OneToOnePage() {
       setUnknownRecipientError(null);
 
       try {
-        const { keyId, publicJwk, pendingDuplicateMessageId } =
+        const { keyId, material, pendingDuplicateMessageId } =
           unknownRecipientDialog;
-        await saveStoredRecipientForUsername(username, publicJwk);
+        // v10: saving a recipient stores both public keys (ML-DSA-65 signing
+        // + ML-KEM-768 agreement) plus the owner-signed binding credential
+        // from the exchanged material record.
+        await saveStoredRecipientForUsername(
+          username,
+          base64ToBytes(material.mlDsaPublicKey),
+          base64ToBytes(material.mlKemPublicKey),
+          material.bindingCredential,
+        );
         await refreshStoredUsernames();
         setUnknownRecipientDialog(null);
         if (pendingDuplicateMessageId) {

@@ -18,8 +18,10 @@ import {
   type ManifestRecipientKeys,
 } from '@/crypto/manifestEncrypt.ts';
 import { assertUploadedPrivateKeyMatchesKeyId } from '@/crypto/privateKeyMaterial.ts';
-import { formatEcPublicKeyText } from '@/crypto/ecPublicKey.ts';
-import { slimEcPublicJwk } from '@/crypto/jwkThumbprint.ts';
+import {
+  publicKeyMaterialToText,
+  type PublicKeyMaterial,
+} from '@encrypt/core/crypto/pq/pqPublicKeyMaterial';
 import {
   isPrivateKeyFileSelectionCancelled,
   withUploadedPrivateKey,
@@ -27,9 +29,16 @@ import {
 import {
   loadStoredPublicKeyMaterial,
   loadStoredPublicKeyMaterialByKeyId,
+  publicKeyMaterialFromStoredRecord,
   saveStoredPublicKey,
+  type StoredPublicKeyRecord,
 } from '@/services/db/storedPublicKeys.ts';
-import { recoverPeerPublicJwkFromStoredThread } from '@/crypto/oneToOneMessageParties.ts';
+
+function publicKeyMaterialTextFromRecord(
+  record: StoredPublicKeyRecord,
+): string {
+  return publicKeyMaterialToText(publicKeyMaterialFromStoredRecord(record));
+}
 import { errorMessage } from '@/utils/errorMessage.ts';
 import { isElectronApp } from '@/utils/isElectronApp.ts';
 import {
@@ -57,7 +66,15 @@ type OneToOneEncryptionProps = {
   onPeerKeyIdSelected?: () => void;
   recipientSelectRequest?: OneToOneRecipientSelectRequest | null;
   onRecipientSelectHandled?: () => void;
-  onPeerNeedsName?: (peer: { keyId: string; publicJwk: JsonWebKey }) => void;
+  /**
+   * v10: the peer needs a display name; carries their full public key
+   * material (v9 passed a single ECDH `JsonWebKey`).
+   * Proposal: rename the prop to `onPeerNeedsNameWithMaterial`.
+   */
+  onPeerNeedsName?: (peer: {
+    keyId: string;
+    material: PublicKeyMaterial;
+  }) => void;
   onEncryptedMessage: (
     item: OneToOneThreadItem,
     side: ThreadSide,
@@ -103,10 +120,14 @@ export function OneToOneEncryption({
   const [senderEncryptBusy, setSenderEncryptBusy] = useState(false);
   const [encryptDialogOpen, setEncryptDialogOpen] = useState(false);
 
+  // v10: the sender's paste-ready material (public keys + signed binding
+  // credential) comes from the keys context — no re-signing at render time.
+  const senderPublicKeyMaterialText = keys?.senderMaterial
+    ? publicKeyMaterialToText(keys.senderMaterial)
+    : '';
+
   const senderJwkTextForInput = isElectronApp()
-    ? keys?.publicKeyJwk
-      ? formatEcPublicKeyText(keys.publicKeyJwk)
-      : ''
+    ? senderPublicKeyMaterialText
     : senderJwkText;
 
   const senderKeys = usePublicKeyJwkInput(senderJwkTextForInput);
@@ -120,7 +141,19 @@ export function OneToOneEncryption({
   const [selectedStoredUsername, setSelectedStoredUsername] = useState<
     string | null
   >(() => resolveInitialOneToOneRecipientUsername(user?.username));
-  const recipientTitle = selectedStoredUsername ?? 'Recipient';
+  // The localStorage last-recipient map survives IndexedDB migrations, so the
+  // initial selection can point at a recipient whose key was archived and no
+  // longer exists on this device. That cannot be validated until the stored
+  // usernames load, so the selection is trusted while loading; once loaded, a
+  // selection with no stored key is treated as absent so the panel never shows
+  // a ghost recipient that cannot be messaged.
+  const effectiveSelectedUsername =
+    selectedStoredUsername !== null &&
+    !storedUsersLoading &&
+    !storedUsernames.includes(selectedStoredUsername)
+      ? null
+      : selectedStoredUsername;
+  const recipientTitle = effectiveSelectedUsername ?? 'Recipient';
   const [storedUserLoading, setStoredUserLoading] = useState(false);
   const [recipientDialogOpen, setRecipientDialogOpen] = useState(false);
   const [recipientPickerBusy, setRecipientPickerBusy] = useState(false);
@@ -135,8 +168,8 @@ export function OneToOneEncryption({
     !senderEncryptBusy &&
     bothKeysValid;
 
-  if (!isElectronApp() && keys?.publicKeyJwk && !senderJwkPrefilled) {
-    setSenderJwkText(formatEcPublicKeyText(keys.publicKeyJwk));
+  if (!isElectronApp() && keys?.senderIdentity && !senderJwkPrefilled) {
+    setSenderJwkText(senderPublicKeyMaterialText);
     setSenderJwkPrefilled(true);
   }
 
@@ -173,20 +206,20 @@ export function OneToOneEncryption({
           return;
         }
 
-        let publicJwk = material?.publicJwk ?? null;
-        if (!publicJwk && senderKeys.keyId) {
-          publicJwk = await recoverPeerPublicJwkFromStoredThread(
-            senderKeys.keyId,
-            peerKeyIdToSelect,
+        // v10: the peer's public key material only comes from the local user
+        // directory — manifests no longer embed it (decision D2), so there is
+        // no "recover from stored thread" fallback like the v9 JWK path.
+        if (!material) {
+          throw new Error(
+            'Recipient public key is not in your directory. Add it via the recipient manager first.',
           );
         }
 
-        if (!publicJwk) {
-          throw new Error('No public key found for the message recipient.');
-        }
-
-        if (!material?.username) {
-          onPeerNeedsName?.({ keyId: peerKeyIdToSelect, publicJwk });
+        if (!material.username) {
+          onPeerNeedsName?.({
+            keyId: peerKeyIdToSelect,
+            material: publicKeyMaterialFromStoredRecord(material),
+          });
           onPeerKeyIdSelected?.();
           return;
         }
@@ -194,7 +227,7 @@ export function OneToOneEncryption({
         const username = material.username;
         setSelectedStoredUsername(username);
         onPeerLabelChange?.(username);
-        setRecipientJwkText(formatEcPublicKeyText(material.publicJwk));
+        setRecipientJwkText(publicKeyMaterialTextFromRecord(material));
         onPeerKeyIdSelected?.();
       } catch (e) {
         if (!cancelled) {
@@ -217,7 +250,6 @@ export function OneToOneEncryption({
     onPeerKeyIdSelected,
     onPeerNeedsName,
     onPeerLabelChange,
-    senderKeys.keyId,
   ]);
 
   const handleSelectStoredUser = useCallback(
@@ -237,7 +269,7 @@ export function OneToOneEncryption({
           throw new Error(`No public key found for ${username}.`);
         }
 
-        setRecipientJwkText(formatEcPublicKeyText(material.publicJwk));
+        setRecipientJwkText(publicKeyMaterialTextFromRecord(material));
       } catch (e) {
         setRecipientPanelError(
           errorMessage(e, 'Failed to load stored user public key.'),
@@ -312,7 +344,7 @@ export function OneToOneEncryption({
         }
 
         setSelectedStoredUsername(savedRecipientUsername);
-        setRecipientJwkText(formatEcPublicKeyText(material.publicJwk));
+        setRecipientJwkText(publicKeyMaterialTextFromRecord(material));
       } catch (e) {
         if (!cancelled) {
           setRecipientPanelError(
@@ -356,7 +388,7 @@ export function OneToOneEncryption({
 
       setError(null);
 
-      if (isElectronApp() && (!user?.username || !keys?.publicKeyJwk)) {
+      if (isElectronApp() && (!user?.username || !keys?.senderIdentity)) {
         setError('Sign in and wait for your public key to load.');
         return false;
       }
@@ -365,17 +397,23 @@ export function OneToOneEncryption({
         setError('Both sender and recipient need valid public keys.');
         return false;
       }
-      if (!encryptorKeys.publicKey || !encryptorKeys.keyId) {
+      if (!encryptorKeys.mlDsaPublicKey || !encryptorKeys.keyId) {
         setError(`${roleLabel} public key is not ready.`);
         return false;
       }
-      if (!peerKeys.publicKey || !peerKeys.keyId) {
+      if (!peerKeys.mlKemPublicKey || !peerKeys.keyId) {
         setError(`${peerLabel} public key is not ready.`);
         return false;
       }
 
       const encryptorKeyId = encryptorKeys.keyId;
-      const encryptorPublicKey = encryptorKeys.publicKey;
+      // v10 sender identity: ML-DSA-65 signing key + ML-KEM-768 agreement key
+      // (replaces the v9 ECDH `publicKey` CryptoKey).
+      const encryptorIdentity = {
+        keyId: encryptorKeyId,
+        mlDsaPublicKey: encryptorKeys.mlDsaPublicKey,
+        mlKemPublicKey: encryptorKeys.mlKemPublicKey,
+      };
 
       const plaintext = messageText.trim();
       if (!plaintext) {
@@ -386,7 +424,7 @@ export function OneToOneEncryption({
       const recipients: ManifestRecipientKeys[] = [
         {
           keyId: peerKeys.keyId,
-          publicKey: peerKeys.publicKey,
+          mlKemPublicKey: peerKeys.mlKemPublicKey,
         },
       ];
 
@@ -396,19 +434,25 @@ export function OneToOneEncryption({
           assertUploadedPrivateKeyMatchesKeyId(
             material,
             encryptorKeyId,
-            `Uploaded private key does not match the ${roleLabel} publicKeyJwk.`,
+            `Uploaded private key does not match the ${roleLabel} public key.`,
           );
 
           const payload = await encryptWithManifest(
             plaintext,
             recipients,
-            encryptorPublicKey,
-            material.ecdsaSignPrivateKey,
+            encryptorIdentity,
+            material.mlDsaSignPrivateKey,
           );
-          if (peerKeys.jwk && peerKeys.keyId) {
+          const peerMaterial = recipientKeys.material;
+          if (peerKeys.mlDsaPublicKey && peerKeys.keyId && peerMaterial) {
+            // v10: re-save the peer record with its owner-signed binding
+            // credential (carried by the exchanged material) so the stored
+            // record keeps passing load-time verification.
             await saveStoredPublicKey(
-              peerKeys.keyId,
-              slimEcPublicJwk(peerKeys.jwk),
+              peerMaterial.keyId,
+              peerKeys.mlDsaPublicKey,
+              peerKeys.mlKemPublicKey,
+              peerMaterial.bindingCredential,
             );
           }
           const encryptedAt = Date.now();
@@ -443,7 +487,7 @@ export function OneToOneEncryption({
       senderTitle,
       recipientTitle,
       user?.username,
-      keys?.publicKeyJwk,
+      keys?.senderIdentity,
       onEncryptedMessage,
       copyAndNotify,
     ],
@@ -576,7 +620,7 @@ export function OneToOneEncryption({
       <RecipientPickerDialogs
         open={recipientDialogOpen}
         onClose={() => setRecipientDialogOpen(false)}
-        selectedUsername={selectedStoredUsername}
+        selectedUsername={effectiveSelectedUsername}
         loadingSelection={storedUserLoading}
         onRecipientChosen={handleSelectStoredUser}
         onBusyChange={setRecipientPickerBusy}

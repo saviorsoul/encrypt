@@ -3,7 +3,6 @@ import { MockExternalRecipientContext } from '@/components/providers/MockExterna
 import { logError } from '@/utils/logError.ts';
 import {
   deriveAesGcmKekFromHkdfMaterial,
-  deriveEcdhSharedSecretBits,
   importSharedSecretAsHkdfKeyMaterial,
 } from '@/crypto/manifestEncrypt.ts';
 import {
@@ -12,25 +11,43 @@ import {
   getKeyManifestEntryForRecipient,
   getManifestSignableBody,
   importManifestDek,
-  importSenderEphemeralPublicKey,
   parseEncryptedContentFromPayload,
   parseManifestPayload,
 } from '@/crypto/manifestDecrypt.ts';
-import { slimEcPrivateJwk } from '@/crypto/jwkThumbprint.ts';
+import {
+  kemDecapsulate,
+  type MlKemPrivateKey,
+  type MlKemSharedSecret,
+} from '@encrypt/core/crypto/pq/pqMlKem';
+import { mlDsaPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
+import { manifestKekHkdfInfo } from '@encrypt/core/crypto/kekBinding';
 import { verifyManifestSignature } from '@/crypto/manifestSign.ts';
 import type { KeyManifestRecipientPayload } from '@/types/manifest.ts';
 import { base64ToBytes, bytesToBase64 } from '@/utils/bytes.ts';
 import { joinLinesWithPaddedIndices } from '@/utils/joinLinesWithPaddedIndices.ts';
 
+/** Copy a KEM secret into a standalone ArrayBuffer for WebCrypto digest. */
+function kemSecretBuffer(secret: MlKemSharedSecret): ArrayBuffer {
+  return secret.slice().buffer as ArrayBuffer;
+}
+
 export type DecryptVerifyExample = {
-  senderPublicJwk: string;
+  /** v10: the sender's ML-DSA-65 public key (Base64) — replaces `senderPublicJwk`. */
+  senderMlDsaPublicKey: string;
   senderSignature: string;
   signatureValid: boolean;
 };
 
-export type DecryptEcdheSharedSecretExample = {
-  recipientPrivateJwk: string;
-  ephemeralPublicKey: string;
+/**
+ * v10 step 3 example: one ML-KEM decapsulation.
+ *
+ * Proposal: rename from `DecryptEcdheSharedSecretExample` — the recipient
+ * decapsulates the shard's `kemCiphertext` with their ML-KEM private key
+ * (no ephemeral ECDH).
+ */
+export type DecryptKemDecapsulationExample = {
+  kemCiphertextBase64: string;
   sharedSecretBase64: string;
 };
 
@@ -59,17 +76,38 @@ export type DecryptContentExample = {
   plaintextMessage: string;
 };
 
+/**
+ * v10 step-by-step manifest decryption (ADR 0024):
+ *
+ * 1. Verify the ML-DSA-65 sender signature (replaces ES256)
+ * 2. Extract the recipient's key-manifest shard (now carries `kemCiphertext`)
+ * 3. ML-KEM decapsulation → shared secret (replaces ECDH)
+ * 4. KEM secret → HKDF key material (unchanged)
+ * 5. HKDF-expand → AES-GCM KEK with the shard's salt + bound context
+ *    (sender/recipient keyIds — ADR 0027)
+ * 6. AES-GCM-unwrap the DEK (unchanged)
+ * 7. AES-GCM-decrypt the message body (unchanged)
+ *
+ * Proposal: rename to `useDecryptManifestV10Steps` — kept for call-site
+ * continuity during the migration.
+ */
 export function useDecryptManifestSteps(encryptedPayload: string) {
   const mockExternal = useContext(MockExternalRecipientContext);
 
-  const recipientPrivateKeyRef = useRef<CryptoKey | null>(null);
+  /** v10: the mock recipient's ML-KEM-768 secret key (replaces the ECDH CryptoKey). */
+  const recipientMlKemPrivateKeyRef = useRef<MlKemPrivateKey | null>(null);
   const recipientKeyIdRef = useRef<string | null>(null);
+  /**
+   * Sender-side keyId for the HKDF context binding (ADR 0027) — recomputed
+   * from the verified core's ML-DSA public key at extraction (step 2).
+   */
+  const senderKeyIdRef = useRef<string | null>(null);
   const signableBodyJsonRef = useRef<string | null>(null);
   const keyManifestEntryRef = useRef<KeyManifestRecipientPayload | null>(null);
   const encryptedContentRef = useRef<ReturnType<
     typeof parseEncryptedContentFromPayload
   > | null>(null);
-  const sharedSecretRef = useRef<ArrayBuffer | null>(null);
+  const sharedSecretRef = useRef<MlKemSharedSecret | null>(null);
   const hkdfMaterialRef = useRef<CryptoKey | null>(null);
   const kekRef = useRef<CryptoKey | null>(null);
   const hkdfSaltRef = useRef<Uint8Array | null>(null);
@@ -77,13 +115,15 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
 
   const [verifyExample, setVerifyExample] =
     useState<DecryptVerifyExample | null>(null);
-  const [ephemeralPublicKeyOutput, setEphemeralPublicKeyOutput] = useState('');
+  /** The sender's ML-DSA-65 public key from the payload (step 2 display). */
+  const [senderMlDsaPublicKeyOutput, setSenderMlDsaPublicKeyOutput] =
+    useState('');
   const [contentIvOutput, setContentIvOutput] = useState('');
   const [contentCiphertextOutput, setContentCiphertextOutput] = useState('');
   const [keyManifestEntryOutput, setKeyManifestEntryOutput] = useState('');
-  const [ecdheSharedSecretExample, setEcdheSharedSecretExample] =
-    useState<DecryptEcdheSharedSecretExample | null>(null);
-  const [ecdheOutput, setEcdheOutput] = useState('');
+  const [kemDecapsulationExample, setKemDecapsulationExample] =
+    useState<DecryptKemDecapsulationExample | null>(null);
+  const [kemDecapsOutput, setKemDecapsOutput] = useState('');
   const [importHkdfMaterialExample, setImportHkdfMaterialExample] =
     useState<DecryptImportHkdfMaterialExample | null>(null);
   const [hkdfMaterialOutput, setHkdfMaterialOutput] = useState('');
@@ -101,7 +141,7 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
   const [busyStep, setBusyStep] = useState<
     | 'verify'
     | 'extract'
-    | 'ecdhe'
+    | 'kemDecaps'
     | 'hkdfImport'
     | 'aesKek'
     | 'decryptDek'
@@ -110,22 +150,25 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
   >(null);
   const [runAllBusy, setRunAllBusy] = useState(false);
 
-  const mockPrivateKey = mockExternal?.recipients?.[0]?.privateKey ?? null;
+  const mockMlKemPrivateKey =
+    mockExternal?.recipients?.[0]?.mlKemPrivateKey ?? null;
   const mockRecipientKeyId = mockExternal?.recipients?.[0]?.keyId ?? null;
 
   const keysLoading = Boolean(mockExternal?.loading ?? true);
-  const decryptMockKeysReady = Boolean(mockPrivateKey && mockRecipientKeyId);
+  const decryptMockKeysReady = Boolean(
+    mockMlKemPrivateKey && mockRecipientKeyId,
+  );
   const payloadReady = Boolean(encryptedPayload.trim());
 
   const clearCryptoPath = useCallback(() => {
-    recipientPrivateKeyRef.current = null;
+    recipientMlKemPrivateKeyRef.current = null;
     sharedSecretRef.current = null;
     hkdfMaterialRef.current = null;
     kekRef.current = null;
     hkdfSaltRef.current = null;
     rawDekRef.current = null;
-    setEcdheOutput('');
-    setEcdheSharedSecretExample(null);
+    setKemDecapsOutput('');
+    setKemDecapsulationExample(null);
     setHkdfMaterialOutput('');
     setImportHkdfMaterialExample(null);
     setHkdfSaltOutput('');
@@ -142,9 +185,10 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
     keyManifestEntryRef.current = null;
     encryptedContentRef.current = null;
     recipientKeyIdRef.current = null;
+    senderKeyIdRef.current = null;
     clearCryptoPath();
     setVerifyExample(null);
-    setEphemeralPublicKeyOutput('');
+    setSenderMlDsaPublicKeyOutput('');
     setContentIvOutput('');
     setContentCiphertextOutput('');
     setKeyManifestEntryOutput('');
@@ -170,11 +214,12 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
     setBusyStep('verify');
     try {
       const payload = parseManifestPayload(trimmed);
-      await verifyManifestSignature(payload);
+      // v10: ML-DSA-65 verification — synchronous, fail-closed.
+      verifyManifestSignature(payload);
       const signableBody = getManifestSignableBody(payload);
       signableBodyJsonRef.current = JSON.stringify(signableBody, null, 2);
       setVerifyExample({
-        senderPublicJwk: JSON.stringify(payload.senderPublicJwk, null, 2),
+        senderMlDsaPublicKey: payload.senderMlDsaPublicKey,
         senderSignature: payload.senderSignature,
         signatureValid: true,
       });
@@ -211,6 +256,11 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
     try {
       const payload = parseManifestPayload(trimmed);
       recipientKeyIdRef.current = mockRecipientKeyId;
+      // ADR 0027: the sender context for KEK derivation (step 5) is
+      // recomputed from the verified core's ML-DSA public key.
+      senderKeyIdRef.current = mlDsaPublicKeyKeyId(
+        mlDsaPublicKeyFromBase64(payload.senderMlDsaPublicKey),
+      );
 
       const entry = getKeyManifestEntryForRecipient(
         payload,
@@ -219,12 +269,11 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
       keyManifestEntryRef.current = entry;
       encryptedContentRef.current = parseEncryptedContentFromPayload(payload);
 
-      const ephemeralJwk = JSON.stringify(payload.ephemeralPublicKey, null, 2);
       const contentIvBase64 = payload.encryptedContent.iv;
       const ciphertextBase64 = payload.encryptedContent.ciphertext;
       const entryJson = JSON.stringify(entry, null, 2);
 
-      setEphemeralPublicKeyOutput(ephemeralJwk);
+      setSenderMlDsaPublicKeyOutput(payload.senderMlDsaPublicKey);
       setContentIvOutput(contentIvBase64);
       setContentCiphertextOutput(ciphertextBase64);
       setKeyManifestEntryOutput(entryJson);
@@ -232,7 +281,8 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
       keyManifestEntryRef.current = null;
       encryptedContentRef.current = null;
       recipientKeyIdRef.current = null;
-      setEphemeralPublicKeyOutput('');
+      senderKeyIdRef.current = null;
+      setSenderMlDsaPublicKeyOutput('');
       setContentIvOutput('');
       setContentCiphertextOutput('');
       setKeyManifestEntryOutput('');
@@ -244,7 +294,13 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
     }
   }, [encryptedPayload, mockRecipientKeyId, clearCryptoPath]);
 
-  const runEcdhe = useCallback(async () => {
+  /**
+   * Step 3: ML-KEM decapsulation of the shard's `kemCiphertext`.
+   *
+   * Proposal: rename from `runEcdhe` — v10 decapsulates with the recipient's
+   * long-term ML-KEM private key; there is no ephemeral ECDH step.
+   */
+  const runKemDecapsulation = useCallback(async () => {
     setError(null);
     clearCryptoPath();
 
@@ -257,47 +313,36 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
       setError('Extract manifest fields first (step 2).');
       return;
     }
-    if (!mockPrivateKey) {
+    if (!mockMlKemPrivateKey) {
       setError('Mock private key is not ready yet.');
       return;
     }
 
-    setBusyStep('ecdhe');
+    setBusyStep('kemDecaps');
     try {
-      const payload = parseManifestPayload(trimmed);
-      recipientPrivateKeyRef.current = mockPrivateKey;
+      const entry = keyManifestEntryRef.current;
+      recipientMlKemPrivateKeyRef.current = mockMlKemPrivateKey;
 
-      const senderEphemeralPublic = await importSenderEphemeralPublicKey(
-        payload.ephemeralPublicKey!,
-      );
-      const sharedSecret = await deriveEcdhSharedSecretBits(
-        senderEphemeralPublic,
-        mockPrivateKey,
-      );
+      const kemCiphertext = base64ToBytes(entry.kemCiphertext);
+      const sharedSecret = kemDecapsulate(kemCiphertext, mockMlKemPrivateKey);
       sharedSecretRef.current = sharedSecret;
-      const sharedSecretBase64 = bytesToBase64(new Uint8Array(sharedSecret));
-      setEcdheOutput(joinLinesWithPaddedIndices([sharedSecretBase64]));
+      const sharedSecretBase64 = bytesToBase64(sharedSecret);
+      setKemDecapsOutput(joinLinesWithPaddedIndices([sharedSecretBase64]));
 
-      const privateJwk = await crypto.subtle.exportKey('jwk', mockPrivateKey);
-      setEcdheSharedSecretExample({
-        recipientPrivateJwk: JSON.stringify(
-          slimEcPrivateJwk(privateJwk),
-          null,
-          2,
-        ),
-        ephemeralPublicKey: JSON.stringify(payload.ephemeralPublicKey, null, 2),
+      setKemDecapsulationExample({
+        kemCiphertextBase64: entry.kemCiphertext,
         sharedSecretBase64,
       });
     } catch (e) {
       sharedSecretRef.current = null;
-      recipientPrivateKeyRef.current = null;
-      setEcdheOutput('');
-      setEcdheSharedSecretExample(null);
-      setError(e instanceof Error ? e.message : 'ECDHE failed.');
+      recipientMlKemPrivateKeyRef.current = null;
+      setKemDecapsOutput('');
+      setKemDecapsulationExample(null);
+      setError(e instanceof Error ? e.message : 'ML-KEM decapsulation failed.');
     } finally {
       setBusyStep(null);
     }
-  }, [encryptedPayload, mockPrivateKey, clearCryptoPath]);
+  }, [encryptedPayload, mockMlKemPrivateKey, clearCryptoPath]);
 
   const runImportHkdfMaterial = useCallback(async () => {
     setError(null);
@@ -317,7 +362,7 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
 
     const sharedSecret = sharedSecretRef.current;
     if (!sharedSecret) {
-      setError('Run the ECDH step first (step 3).');
+      setError('Run the ML-KEM decapsulation step first (step 3).');
       return;
     }
 
@@ -327,11 +372,14 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
         await importSharedSecretAsHkdfKeyMaterial(sharedSecret);
       hkdfMaterialRef.current = hkdfKeyMaterial;
 
-      const digest = await crypto.subtle.digest('SHA-256', sharedSecret);
+      const digest = await crypto.subtle.digest(
+        'SHA-256',
+        kemSecretBuffer(sharedSecret),
+      );
       const fingerprint = bytesToBase64(new Uint8Array(digest));
       setHkdfMaterialOutput(joinLinesWithPaddedIndices([fingerprint]));
       setImportHkdfMaterialExample({
-        sharedSecretBase64: bytesToBase64(new Uint8Array(sharedSecret)),
+        sharedSecretBase64: bytesToBase64(sharedSecret),
         hkdfMaterialFingerprintBase64: fingerprint,
       });
     } catch (e) {
@@ -362,7 +410,8 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
     const hkdfKeyMaterial = hkdfMaterialRef.current;
     const entry = keyManifestEntryRef.current;
     const sharedSecret = sharedSecretRef.current;
-    if (!hkdfKeyMaterial || !entry) {
+    const senderKeyId = senderKeyIdRef.current;
+    if (!hkdfKeyMaterial || !entry || !senderKeyId) {
       setError('Import HKDF key material first (step 4).');
       return;
     }
@@ -373,6 +422,8 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
       hkdfSaltRef.current = salt;
       const { kek } = await deriveAesGcmKekFromHkdfMaterial(hkdfKeyMaterial, {
         salt,
+        // ADR 0027: bind the KEK to the wrap context (sender → recipient).
+        info: manifestKekHkdfInfo(senderKeyId, entry.keyId),
         extractable: true,
         keyUsages: ['decrypt'],
       });
@@ -386,7 +437,10 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
       setAesKekOutput(joinLinesWithPaddedIndices([kekBase64]));
 
       if (sharedSecret) {
-        const digest = await crypto.subtle.digest('SHA-256', sharedSecret);
+        const digest = await crypto.subtle.digest(
+          'SHA-256',
+          kemSecretBuffer(sharedSecret),
+        );
         setDeriveKekExample({
           hkdfMaterialFingerprintBase64: bytesToBase64(new Uint8Array(digest)),
           hkdfSaltBase64: saltBase64,
@@ -495,7 +549,7 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
     await runExtractManifestFields();
     if (!keyManifestEntryRef.current) return;
 
-    await runEcdhe();
+    await runKemDecapsulation();
     if (!sharedSecretRef.current) return;
 
     await runImportHkdfMaterial();
@@ -511,7 +565,7 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
   }, [
     runVerifySignature,
     runExtractManifestFields,
-    runEcdhe,
+    runKemDecapsulation,
     runImportHkdfMaterial,
     runDeriveKek,
     runDecryptDek,
@@ -534,12 +588,12 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
     payloadReady,
     decryptMockKeysReady,
     verifyExample,
-    ephemeralPublicKeyOutput,
+    senderMlDsaPublicKeyOutput,
     contentIvOutput,
     contentCiphertextOutput,
     keyManifestEntryOutput,
-    ecdheSharedSecretExample,
-    ecdheOutput,
+    kemDecapsulationExample,
+    kemDecapsOutput,
     importHkdfMaterialExample,
     hkdfMaterialOutput,
     deriveKekExample,
@@ -557,14 +611,14 @@ export function useDecryptManifestSteps(encryptedPayload: string) {
     canRunAllSteps,
     runVerifySignature,
     runExtractManifestFields,
-    runEcdhe,
+    runKemDecapsulation,
     runImportHkdfMaterial,
     runDeriveKek,
     runDecryptDek,
     runDecryptContent,
     hasVerifiedSignature: Boolean(verifyExample?.signatureValid),
     hasExtractedFields: Boolean(keyManifestEntryOutput),
-    hasEcdheDone: Boolean(ecdheOutput),
+    hasKemDecapsDone: Boolean(kemDecapsOutput),
     hasHkdfMaterialDone: Boolean(hkdfMaterialOutput),
     hasKekDone: Boolean(aesKekOutput),
     hasDecryptedDek: Boolean(dekOutput),

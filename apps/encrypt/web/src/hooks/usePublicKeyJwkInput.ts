@@ -1,86 +1,74 @@
-import { useEffect, useMemo, useState } from 'react';
-import { importPublicKeyExtractable } from '@/crypto/ecdhKeys.ts';
-import { ecPublicJwkThumbprintFromCryptoKey } from '@/crypto/jwkThumbprint.ts';
+import { useMemo } from 'react';
 import {
-  parsePublicKeyText,
-  type ParsePublicKeyResult,
-} from '@/utils/parsePublicKeyText.ts';
+  parsePublicKeyMaterialText,
+  type PublicKeyMaterial,
+} from '@encrypt/core/crypto/pq/pqPublicKeyMaterial';
+import {
+  mlDsaPublicKeyFromBase64,
+  type MlDsaPublicKey,
+} from '@encrypt/core/crypto/pq/pqMlDsa';
+import {
+  mlKemPublicKeyFromBase64,
+  type MlKemPublicKey,
+} from '@encrypt/core/crypto/pq/pqMlKem';
 
-export function usePublicKeyJwkInput(publicKeyText: string) {
-  const [publicKey, setPublicKey] = useState<CryptoKey | null>(null);
-  const [keyId, setKeyId] = useState<string | null>(null);
-  const [importError, setImportError] = useState<string | null>(null);
-  const [importing, setImporting] = useState(false);
-  const [prevParsed, setPrevParsed] = useState<ParsePublicKeyResult | null>(
-    null,
-  );
+/**
+ * Parse a pasted / prefilled public key text into v10 key material.
+ *
+ * Proposal: rename to `usePublicKeyMaterialInput` — the v9 hook parsed an EC
+ * P-256 JWK and asynchronously imported a `CryptoKey`; v10 parses an ADR 0024
+ * `PublicKeyMaterial` JSON document (ML-DSA-65 + ML-KEM-768), and noble parses
+ * it synchronously (no `crypto.subtle` import step). Name kept for call-site
+ * continuity during the migration.
+ */
+export type PublicKeyJwkInputState = {
+  /** ML-DSA-65 public key thumbprint (base64url), or null when unparsed. */
+  keyId: string | null;
+  /** ML-DSA-65 public key (raw bytes), or null when unparsed. */
+  mlDsaPublicKey: MlDsaPublicKey | null;
+  /** ML-KEM-768 public key (raw bytes), or null when unparsed. */
+  mlKemPublicKey: MlKemPublicKey | null;
+  /** Validated material record, or null when unparsed. */
+  material: PublicKeyMaterial | null;
+  isValid: boolean;
+  /**
+   * Kept for UI compatibility — always false: PQ parsing is synchronous, so
+   * there is no import phase like the v9 `crypto.subtle.importKey` step.
+   */
+  importing: boolean;
+  /** Parse / validation error, or null. */
+  jwkError: string | null;
+};
 
-  const parsed = useMemo<ParsePublicKeyResult>(
-    () => parsePublicKeyText(publicKeyText),
+export function usePublicKeyJwkInput(
+  publicKeyText: string,
+): PublicKeyJwkInputState {
+  const parsed = useMemo(
+    () => parsePublicKeyMaterialText(publicKeyText),
     [publicKeyText],
   );
 
-  if (parsed !== prevParsed) {
-    setPrevParsed(parsed);
-    if (parsed.ok === false) {
-      setPublicKey(null);
-      setKeyId(null);
-      setImportError(parsed.empty ? null : parsed.error);
-      setImporting(false);
-    } else {
-      setImporting(true);
-    }
+  if (parsed.ok === false) {
+    return {
+      keyId: null,
+      mlDsaPublicKey: null,
+      mlKemPublicKey: null,
+      material: null,
+      isValid: false,
+      importing: false,
+      jwkError: parsed.empty ? null : parsed.error,
+    };
   }
 
-  useEffect(() => {
-    if (parsed.ok === false) {
-      return;
-    }
-
-    let cancelled = false;
-    const jwk = parsed.jwk;
-
-    async function importJwk() {
-      try {
-        const key = await importPublicKeyExtractable(jwk);
-        const id = await ecPublicJwkThumbprintFromCryptoKey(key);
-        if (!cancelled) {
-          setPublicKey(key);
-          setKeyId(id);
-          setImportError(null);
-        }
-      } catch (e) {
-        if (!cancelled) {
-          setPublicKey(null);
-          setKeyId(null);
-          setImportError(
-            e instanceof Error ? e.message : 'Could not import public key.',
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setImporting(false);
-        }
-      }
-    }
-
-    importJwk();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [parsed]);
-
-  const isValid = Boolean(publicKey && keyId && !importError && !importing);
-  const jwkError =
-    parsed.ok === true ? importError : parsed.empty ? null : parsed.error;
+  const material = parsed.material;
 
   return {
-    publicKey,
-    keyId,
-    jwk: parsed.ok ? parsed.jwk : null,
-    isValid,
-    importing,
-    jwkError,
+    keyId: material.keyId,
+    mlDsaPublicKey: mlDsaPublicKeyFromBase64(material.mlDsaPublicKey),
+    mlKemPublicKey: mlKemPublicKeyFromBase64(material.mlKemPublicKey),
+    material,
+    isValid: true,
+    importing: false,
+    jwkError: null,
   };
 }

@@ -1,8 +1,7 @@
 import { resolveMessageSideFromManifestSender } from '@/crypto/oneToOneManifest.ts';
-import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from '@/crypto/jwkThumbprint.ts';
+import { mlDsaPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
+import type { MlKemPrivateKey } from '@encrypt/core/crypto/pq/pqMlKem';
 import {
   isPrivateKeyFileSelectionCancelled,
   withUploadedPrivateKey,
@@ -30,10 +29,17 @@ export type OneToOneDecryptionResult = {
   error: string | null;
 };
 
+/**
+ * Decrypt one 1:1 manifest with the uploaded private key material.
+ *
+ * Signature change vs v9: the ECDH `CryptoKey` is replaced by the recipient's
+ * ML-KEM-768 secret key bytes, and the sender address is the synchronous
+ * ML-DSA-65 thumbprint of `senderMlDsaPublicKey`.
+ */
 async function decryptOneToOnePayloadWithPrivateKey(
   encryptedPayload: string,
   partyKeyIds: PartyKeyIds,
-  privateKey: CryptoKey,
+  mlKemPrivateKey: MlKemPrivateKey,
   uploadedKeyId: string,
 ): Promise<DecryptedOneToOnePayload> {
   const { senderKeyId, recipientKeyId } = partyKeyIds;
@@ -47,22 +53,22 @@ async function decryptOneToOnePayloadWithPrivateKey(
 
   if (uploadedKeyId !== senderKeyId && uploadedKeyId !== recipientKeyId) {
     throw new Error(
-      'Uploaded private key does not match the sender or recipient publicKeyJwk.',
+      'Uploaded private key does not match the sender or recipient of this conversation.',
     );
   }
 
-  const side = await resolveMessageSideFromManifestSender(
+  const side = resolveMessageSideFromManifestSender(
     manifest,
     senderKeyId,
     recipientKeyId,
   );
   const text = await decryptWithManifest(
     encryptedPayload,
-    privateKey,
+    mlKemPrivateKey,
     uploadedKeyId,
   );
-  const manifestSenderKeyId = await ecPublicJwkThumbprintSha256(
-    slimEcPublicJwk(manifest.senderPublicJwk),
+  const manifestSenderKeyId = mlDsaPublicKeyKeyId(
+    mlDsaPublicKeyFromBase64(manifest.senderMlDsaPublicKey),
   );
 
   return { text, side, manifestSenderKeyId };
@@ -76,7 +82,7 @@ export async function decryptOneToOnePayload(
     return decryptOneToOnePayloadWithPrivateKey(
       encryptedPayload,
       partyKeyIds,
-      material.ecdhPrivateKey,
+      material.mlKemPrivateKey,
       material.keyId,
     );
   });
@@ -94,7 +100,7 @@ export async function decryptOneToOneThreadItemsWithUploadedPrivateKey(
         const { text } = await decryptOneToOnePayloadWithPrivateKey(
           item.encryptedPayload,
           partyKeyIds,
-          material.ecdhPrivateKey,
+          material.mlKemPrivateKey,
           material.keyId,
         );
         results[item.id] = { text, error: null };

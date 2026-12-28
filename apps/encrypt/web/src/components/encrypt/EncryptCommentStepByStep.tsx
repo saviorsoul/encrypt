@@ -48,7 +48,7 @@ const DERIVE_DEK_STEP_DESCRIPTION = (
     <Link component={RouterLink} to={manifestStepHref('decrypt', 3)}>
       step 3
     </Link>{' '}
-    (ECDHE),{' '}
+    (ML-KEM decapsulation),{' '}
     <Link component={RouterLink} to={manifestStepHref('decrypt', 4)}>
       step 4
     </Link>{' '}
@@ -83,10 +83,10 @@ const DERIVE_COMMENT_KEY_STEP_DESCRIPTION = (
 const ENCRYPT_COMMENT_BODY_STEP_DESCRIPTION =
   'AES-GCM-encrypt the comment plaintext with the comment key from step 3. The IV and ciphertext become encryptedContent on the wire - the comment key itself is not stored; recipients re-derive it from the DEK and salt.';
 
-const ASSEMBLE_PAYLOAD_STEP_DESCRIPTION = `Build the payload: version, wrap name, messageId, senderPublicJwk, the base64 HKDF salt from step 3, and encryptedContent from step 4. The salt - not the comment key - lets every recipient who has the DEK re-derive the same comment key to decrypt.`;
+const ASSEMBLE_PAYLOAD_STEP_DESCRIPTION = `Build the payload: version, wrap name, messageId, senderMlDsaPublicKey, the base64 HKDF salt from step 3, and encryptedContent from step 4. The salt - not the comment key - lets every recipient who has the DEK re-derive the same comment key to decrypt.`;
 
 const SIGN_COMMENT_STEP_DESCRIPTION =
-  'Sign the canonical JSON of the signable body with your long-term ECDSA P-256 private key. Recipients verify signature against sender public key before decrypting.';
+  'Sign the canonical JSON of the signable body with your long-term ML-DSA-65 private key. Recipients verify signature against senderMlDsaPublicKey before decrypting.';
 
 const DEFAULT_COMMENT_TEXT =
   'Great post  -  adding a comment encrypted under the parent message DEK.';
@@ -542,7 +542,7 @@ const CommentStepsPanel = memo(function CommentStepsPanel({
         <StepOutputTextField
           color="success"
           tooltipMessage="Included in final payload"
-          label="Signature (Base64, ES256)"
+          label="Signature (Base64, ML-DSA-65)"
           value={steps.senderSignatureOutput}
           multiline
           rows={3}

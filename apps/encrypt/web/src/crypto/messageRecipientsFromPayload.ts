@@ -1,10 +1,35 @@
-import { importPublicKeyExtractable } from '@/crypto/ecdhKeys.ts';
 import type { ManifestRecipientKeys } from '@/crypto/manifestEncrypt.ts';
 import { parseManifestPayload } from '@/crypto/manifestDecrypt.ts';
+import { loadStoredPublicKeyMaterialByKeyId } from '@/services/db/storedPublicKeys.ts';
 import {
   getMessageKeyManifestEntry,
   listKeyIdsForMessage,
 } from '@/services/db/storedMessageKeyManifest.ts';
+import { base64ToBytes } from '@/utils/bytes.ts';
+
+/**
+ * Resolves a recipient's v10 key material for manifest decryption.
+ *
+ * Proposal: rename to "resolveRecipientKemKeys" once the v9 fallback is gone.
+ *
+ * v10 (ADR 0024): key-manifest entries carry only `keyId` + `kemCiphertext` —
+ * the recipient's ML-KEM-768 public key is resolved out-of-band from the
+ * locally stored user directory (decision D2), not from the manifest.
+ */
+async function resolveRecipientKeys(
+  keyId: string,
+): Promise<ManifestRecipientKeys> {
+  const stored = await loadStoredPublicKeyMaterialByKeyId(keyId);
+  if (!stored) {
+    throw new Error(
+      `Recipient ${keyId} is not in your stored contacts — add their public key material before decrypting.`,
+    );
+  }
+  return {
+    keyId,
+    mlKemPublicKey: base64ToBytes(stored.mlKemPublicKey),
+  };
+}
 
 export async function getRecipientsFromMessagePayload(
   payload: string,
@@ -17,15 +42,7 @@ export async function getRecipientsFromMessagePayload(
   }
 
   return Promise.all(
-    entries.map(async (entry) => {
-      const publicJwk = entry.publicKey;
-      if (!publicJwk) {
-        throw new Error(`Missing public key for recipient ${entry.keyId}.`);
-      }
-
-      const publicKey = await importPublicKeyExtractable(publicJwk);
-      return { keyId: entry.keyId, publicKey };
-    }),
+    entries.map(async (entry) => resolveRecipientKeys(entry.keyId)),
   );
 }
 
@@ -44,13 +61,7 @@ export async function getRecipientsFromStoredMessage(
       if (!entry) {
         throw new Error(`Missing key manifest entry for recipient ${keyId}.`);
       }
-      const publicJwk = entry.publicKey;
-      if (!publicJwk) {
-        throw new Error(`Missing public key for recipient ${keyId}.`);
-      }
-
-      const publicKey = await importPublicKeyExtractable(publicJwk);
-      return { keyId: entry.keyId, publicKey };
+      return resolveRecipientKeys(entry.keyId);
     }),
   );
 }

@@ -143,10 +143,6 @@ async function openOpErrorCallback(
   );
 }
 
-function deriveCallbackBaseFromPairCallback(callbackUrl: string): string {
-  return callbackUrl.replace(/\/pair\/?$/, '').replace(/\/$/, '');
-}
-
 async function openValidatedExternalUrl(
   url: string,
   mode: 'pair' | 'op',
@@ -174,10 +170,6 @@ async function readReferringBrowserPackage(): Promise<string | null> {
   } catch {
     return null;
   }
-}
-
-function validateFeedOpCallbackBase(callbackBase: string): string | null {
-  return validateFeedLabBridgeCallbackPath(callbackBase, 'op');
 }
 
 function buildPairCompleteUrl(
@@ -270,38 +262,13 @@ async function executeConfirmedBridgeAction(
   browserPackage: string | null,
 ): Promise<void> {
   if (action.type === 'feed-pair') {
-    const pairValidationError = validateFeedLabPairCallback(
-      action.callback,
-      action.origin,
+    // Feed Lab pairing is part of the v9 ES256/ECDH auth path: the v10 private
+    // key envelope (ADR 0025) no longer carries a P-256 key, so pairing
+    // cannot hand Feed Lab an ECDH public key. Fail closed until auth v3
+    // (migration plan §6.5 / Phase 3), mirroring the bridge oracle.
+    throw new Error(
+      'Feed Lab pairing is disabled: the v10 identity (ML-DSA-65 + ML-KEM-768) has no P-256 key for API auth v2. Pending auth v3 (migration plan Phase 3).',
     );
-    if (pairValidationError) {
-      throw new Error(pairValidationError);
-    }
-
-    await withUploadedPrivateKey(async (material) => {
-      const callbackBase = deriveCallbackBaseFromPairCallback(action.callback);
-      const callbackBaseError = validateFeedOpCallbackBase(callbackBase);
-      if (callbackBaseError) {
-        throw new Error(callbackBaseError);
-      }
-      approvedSessions.set(action.session, {
-        origin: action.origin,
-        callbackBase,
-        keyId: material.keyId,
-        browserPackage,
-      });
-      await openValidatedExternalUrl(
-        buildPairCompleteUrl(action.callback, {
-          session: action.session,
-          keyId: material.keyId,
-          publicKey: material.publicKey,
-          ...pairBridgeSessionParams(action),
-        }),
-        'pair',
-        browserPackage,
-      );
-    });
-    return;
   }
 
   let session = resolveFeedOpSession(action, browserPackage);
@@ -416,7 +383,8 @@ export function FeedLabBridgeHandler() {
   const executingRef = useRef(false);
   const pendingBrowserPackageRef = useRef<string | null>(null);
 
-  const keysReady = Boolean(user && keys.publicKeyJwk && !keys.loading);
+  // v10: the bridge gates on the user's v10 identity (no publicKeyJwk).
+  const keysReady = Boolean(user && keys.senderIdentity && !keys.loading);
 
   const dismissPending = useCallback(() => {
     setPendingAction(null);

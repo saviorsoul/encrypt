@@ -8,7 +8,7 @@ import { ElectronDeepLinkConfirmDialog } from '@/components/providers/ElectronDe
 import { RecipientPickerDialogs } from '@/components/one-to-one/RecipientPickerDialogs.tsx';
 import { EncryptMessageDialog } from '@/components/one-to-one/EncryptMessageDialog.tsx';
 import { useExternalFileContext } from '@/components/providers/ExternalFileProvider.tsx';
-import { formatEcPublicKeyText } from '@/crypto/ecPublicKey.ts';
+import { publicKeyMaterialToText } from '@encrypt/core/crypto/pq/pqPublicKeyMaterial';
 import { useAuth } from '@/hooks/useAuth.ts';
 import {
   LOG_IN_FIRST_TO_ENCRYPT_MESSAGE,
@@ -140,12 +140,14 @@ export function ElectronDeepLinkHandler() {
             );
             return;
           }
-          if (!keys.publicKeyJwk || keys.loading) {
+          if (!keys.senderMaterial || keys.loading) {
             showSnackbar('error', 'Public key is not ready yet.');
             return;
           }
           try {
-            await copyTextToClipboard(formatEcPublicKeyText(keys.publicKeyJwk));
+            await copyTextToClipboard(
+              publicKeyMaterialToText(keys.senderMaterial),
+            );
             await window.electron?.flashTraySuccess();
             showSnackbar('success', COPIED_TO_CLIPBOARD_MESSAGE);
           } catch (caught) {
@@ -184,7 +186,7 @@ export function ElectronDeepLinkHandler() {
     [
       importExternalText,
       keys.loading,
-      keys.publicKeyJwk,
+      keys.senderMaterial,
       openPicker,
       queuePickAfterLogin,
       revealWindow,

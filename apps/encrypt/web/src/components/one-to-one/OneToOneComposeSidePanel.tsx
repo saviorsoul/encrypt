@@ -146,13 +146,13 @@ export function OneToOneComposeSidePanel({
           }}
         >
           <StepOutputTextField
-            label="Public key (x;y)"
+            label="Public key (JSON)"
             value={publicKeyJwkText}
             slotProps={{
               input: { readOnly: true },
             }}
             multiline
-            rows={2}
+            rows={8}
             fullWidth
             error={Boolean(jwkError)}
             sx={{ ml: 0, pl: 0, mt: 1 }}
