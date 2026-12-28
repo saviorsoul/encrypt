@@ -68,12 +68,52 @@ export function resolveInitialOneToOneRecipientUsername(
   return loadLastOneToOneRecipientUsername(loggedInUsername);
 }
 
+/** Shown in the 1:1 header when no recipient has been chosen yet. */
+export const ONE_TO_ONE_DEFAULT_RECIPIENT_LABEL = 'Recipient';
+
 export function resolveInitialOneToOneRecipientLabel(
   loggedInUsername: string | undefined,
 ): string {
   return (
-    resolveInitialOneToOneRecipientUsername(loggedInUsername) ?? 'Recipient'
+    resolveInitialOneToOneRecipientUsername(loggedInUsername) ??
+    ONE_TO_ONE_DEFAULT_RECIPIENT_LABEL
   );
+}
+
+/**
+ * Drops the logged-in user's saved last-recipient when that recipient no
+ * longer has a stored key on this device.
+ *
+ * The last-recipient map lives in localStorage and survives IndexedDB
+ * migrations, so after the v11/v12 PQ archive moved a recipient's record out
+ * of the active `users` store the map can still point at a name that no longer
+ * resolves to a key. Rendering it as the conversation peer would show a ghost
+ * recipient that cannot be messaged. Returns the removed recipient username
+ * (so callers can reset any UI showing it), or `null` when nothing was stale.
+ */
+export function pruneStaleLastOneToOneRecipient(
+  loggedInUsername: string,
+  knownUsernames: Iterable<string>,
+): string | null {
+  const trimmed = loggedInUsername.trim();
+  if (!trimmed) {
+    return null;
+  }
+
+  const map = readLastRecipientByUser();
+  const recipient = map[trimmed];
+  if (!recipient) {
+    return null;
+  }
+
+  const known = new Set(knownUsernames);
+  if (known.has(recipient)) {
+    return null;
+  }
+
+  delete map[trimmed];
+  writeLastRecipientByUser(map);
+  return recipient;
 }
 
 export function saveLastOneToOneRecipientUsername(

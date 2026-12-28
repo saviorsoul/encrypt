@@ -2,12 +2,9 @@ import { useCallback, useEffect, useState } from 'react';
 import { ChooseRecipientDialog } from '@/components/one-to-one/ChooseRecipientDialog.tsx';
 import { GenerateRecipientDialog } from '@/components/one-to-one/GenerateRecipientDialog.tsx';
 import { SaveRecipientDialog } from '@/components/one-to-one/SaveRecipientDialog.tsx';
-import { jwkWithoutKeyOps } from '@/crypto/ecdhKeys.ts';
 import { createMockExternalRecipient } from '@/crypto/mockExternalRecipient.ts';
-import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from '@/crypto/jwkThumbprint.ts';
+import { createPrivateKeyEnvelope } from '@encrypt/core/crypto/pq/pqKeyEnvelope';
+import { parsePublicKeyMaterialText } from '@encrypt/core/crypto/pq/pqPublicKeyMaterial';
 import { useStoredUsernames } from '@/hooks/useStoredUsernames.ts';
 import {
   listStoredUsernames,
@@ -16,7 +13,7 @@ import {
 } from '@/services/db/storedPublicKeys.ts';
 import { downloadJsonFile } from '@/utils/downloadJson.ts';
 import { errorMessage } from '@/utils/errorMessage.ts';
-import { parsePublicKeyText } from '@/utils/parsePublicKeyText.ts';
+import { base64ToBytes } from '@/utils/bytes.ts';
 import { privateKeyDownloadFilename } from '@/utils/privateKeyFilename.ts';
 
 type RecipientPickerDialogsProps = {
@@ -86,19 +83,20 @@ export function RecipientPickerDialogs({
         }
 
         const mockRecipient = await createMockExternalRecipient();
-        const [privateJwk, publicJwk] = await Promise.all([
-          crypto.subtle.exportKey('jwk', mockRecipient.privateKey),
-          crypto.subtle.exportKey('jwk', mockRecipient.publicKey),
-        ]);
-        const slimPublicJwk = slimEcPublicJwk(jwkWithoutKeyOps(publicJwk));
 
-        await saveStoredRecipientForUsername(username, slimPublicJwk);
+        await saveStoredRecipientForUsername(
+          username,
+          mockRecipient.mlDsaPublicKey,
+          mockRecipient.mlKemPublicKey,
+          mockRecipient.bindingCredential,
+        );
         await refresh();
 
-        void downloadJsonFile(
-          jwkWithoutKeyOps(privateJwk),
-          privateKeyDownloadFilename(username),
-        );
+        const envelope = createPrivateKeyEnvelope({
+          mlDsaPrivateKey: mockRecipient.mlDsaPrivateKey,
+          mlKemPrivateKey: mockRecipient.mlKemPrivateKey,
+        });
+        void downloadJsonFile(envelope, privateKeyDownloadFilename(username));
 
         setGenerateDialogOpen(false);
         await onRecipientChosen(username);
@@ -115,8 +113,8 @@ export function RecipientPickerDialogs({
   );
 
   const handleSaveRecipient = useCallback(
-    async (username: string, publicKeyJwkText: string) => {
-      const parsed = parsePublicKeyText(publicKeyJwkText);
+    async (username: string, publicKeyMaterialText: string) => {
+      const parsed = parsePublicKeyMaterialText(publicKeyMaterialText);
       if (parsed.ok === false) {
         setSaveError(parsed.error);
         return;
@@ -132,10 +130,9 @@ export function RecipientPickerDialogs({
           return;
         }
 
-        const keyId = await ecPublicJwkThumbprintSha256(
-          slimEcPublicJwk(parsed.jwk),
+        const existingKey = await loadStoredPublicKeyMaterialByKeyId(
+          parsed.material.keyId,
         );
-        const existingKey = await loadStoredPublicKeyMaterialByKeyId(keyId);
         if (existingKey) {
           setSaveError(
             existingKey.username
@@ -145,7 +142,12 @@ export function RecipientPickerDialogs({
           return;
         }
 
-        await saveStoredRecipientForUsername(username, parsed.jwk);
+        await saveStoredRecipientForUsername(
+          username,
+          base64ToBytes(parsed.material.mlDsaPublicKey),
+          base64ToBytes(parsed.material.mlKemPublicKey),
+          parsed.material.bindingCredential,
+        );
         await refresh();
         setSaveDialogOpen(false);
         await onRecipientChosen(username);

@@ -3,14 +3,14 @@ import {
   FILE_SELECTION_CANCELLED,
   pickPrivateKeyJwkFileWithName,
 } from '@encrypt/platform/privateKeyJwkPickers';
+import { createTestPrivateKeyEnvelope } from '@/test/privateKeyMaterialFixtures.ts';
 
-const TEST_PRIVATE_KEY_JSON = JSON.stringify({
-  kty: 'EC',
-  crv: 'P-256',
-  x: 'WKn-ZIGevcwGIkkrzFOodl_yv6QuesZMW9nos3nzYiCE',
-  y: 'AL9XP-DVF0E_xYZ3g-jXG-Y_6wk0EnWN0aZ8GWLNPQ8',
-  d: '0HhSk7Q9E8jVaAfGK8p0G8si1RZcXwHLjG247wp8YB5M',
-});
+// The picked file is an ADR 0025 private key envelope (v10), not a bare JWK.
+const TEST_PRIVATE_KEY_JSON = JSON.stringify(
+  createTestPrivateKeyEnvelope(),
+  null,
+  2,
+);
 
 function setNavigator(
   userAgent: string,

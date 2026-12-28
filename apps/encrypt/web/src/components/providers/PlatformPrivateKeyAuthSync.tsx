@@ -1,39 +1,26 @@
 import { useEffect } from 'react';
 import { useAuth } from '@/hooks/useAuth.ts';
 import { useKeysContext } from '@/hooks/useKeysContext.ts';
-import { ecPublicJwkThumbprintSha256 } from '@/crypto/jwkThumbprint.ts';
 import { isCapacitorApp } from '@/utils/isCapacitorApp.ts';
 
 export function CapacitorPrivateKeyAuthSync() {
   const { user } = useAuth();
-  const { publicKeyJwk } = useKeysContext();
+  const { senderIdentity } = useKeysContext();
 
   useEffect(() => {
     if (!isCapacitorApp()) {
       return;
     }
 
-    let cancelled = false;
+    // v10: the keyId is the ML-DSA-65 thumbprint carried on the identity —
+    // synchronous, no JWK thumbprint derivation.
+    const keyId = user && senderIdentity ? senderIdentity.keyId : null;
 
-    void (async () => {
-      const keyId =
-        user && publicKeyJwk
-          ? await ecPublicJwkThumbprintSha256(publicKeyJwk)
-          : null;
-      if (cancelled) {
-        return;
-      }
-
-      window.capacitorBridge?.setAuthState({
-        isLoggedIn: Boolean(user),
-        keyId,
-      });
-    })();
-
-    return () => {
-      cancelled = true;
-    };
-  }, [publicKeyJwk, user]);
+    window.capacitorBridge?.setAuthState({
+      isLoggedIn: Boolean(user),
+      keyId,
+    });
+  }, [senderIdentity, user]);
 
   return null;
 }

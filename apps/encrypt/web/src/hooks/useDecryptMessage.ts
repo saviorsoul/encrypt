@@ -1,6 +1,5 @@
-import { useState, useCallback, useEffect } from 'react';
+import { useState, useCallback } from 'react';
 import { useKeysContext } from '@/hooks/useKeysContext.ts';
-import { ecPublicJwkThumbprintSha256 } from '@/crypto/jwkThumbprint.ts';
 import { decryptMessageWithUploadedPrivateKey } from '@/crypto/messageDecrypt.ts';
 import { isPrivateKeyFileSelectionCancelled } from '@/crypto/privateKeyFile.ts';
 import { errorMessage } from '@/utils/errorMessage.ts';
@@ -13,38 +12,11 @@ export function useDecryptMessage(encryptedPayload: string) {
   const [decryptError, setDecryptError] = useState<string | null>(null);
   const [decryptBusy, setDecryptBusy] = useState(false);
 
-  const [userRecipientKeyId, setUserRecipientKeyId] = useState<string | null>(
-    null,
-  );
-  const [prevPublicKeyJwk, setPrevPublicKeyJwk] = useState<
-    JsonWebKey | null | undefined
-  >(undefined);
+  // v10: the user's recipient address is their ML-DSA-65 thumbprint, carried
+  // synchronously on `senderIdentity` (no async JWK thumbprint derivation).
+  const userRecipientKeyId = keys?.senderIdentity?.keyId ?? null;
 
-  const publicKeyJwk = keys?.publicKeyJwk;
-
-  if (publicKeyJwk !== prevPublicKeyJwk) {
-    setPrevPublicKeyJwk(publicKeyJwk);
-    if (!publicKeyJwk) {
-      setUserRecipientKeyId(null);
-    }
-  }
-
-  useEffect(() => {
-    if (!publicKeyJwk) {
-      return;
-    }
-    let cancelled = false;
-    void ecPublicJwkThumbprintSha256(publicKeyJwk).then((id) => {
-      if (!cancelled) setUserRecipientKeyId(id);
-    });
-    return () => {
-      cancelled = true;
-    };
-  }, [publicKeyJwk]);
-
-  const decryptUserKeysReady = Boolean(
-    keys?.publicKeyJwk && userRecipientKeyId,
-  );
+  const decryptUserKeysReady = Boolean(userRecipientKeyId);
 
   const handleDecrypt = useCallback(() => {
     if (!userRecipientKeyId) {

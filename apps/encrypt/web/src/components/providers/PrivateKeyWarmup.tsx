@@ -10,7 +10,6 @@ import {
   importPlatformPrivateKeyFromFile,
   isPrivateKeyFileSelectionCancelled,
 } from '@/crypto/privateKeyFile.ts';
-import { ecPublicJwkThumbprintSha256 } from '@/crypto/jwkThumbprint.ts';
 import { getCachedPrivateKeyMaterial } from '@/crypto/sessionPrivateKeyStorage.ts';
 import { useAuth } from '@/hooks/useAuth.ts';
 import { useKeysContext } from '@/hooks/useKeysContext.ts';
@@ -20,45 +19,28 @@ export function PrivateKeyWarmup() {
   const keys = useKeysContext();
   const importAttemptedForKeyIdRef = useRef<string | null>(null);
 
+  // v10: the active private key is addressed by the ML-DSA-65 thumbprint
+  // carried synchronously on `senderIdentity` (no JWK thumbprint derivation).
+  const activeKeyId = keys?.senderIdentity?.keyId ?? null;
+
   useEffect(() => {
-    const publicKeyJwk = keys?.publicKeyJwk;
-    if (!publicKeyJwk) {
-      setActivePrivateKeyId(null);
-      return;
-    }
-
-    let cancelled = false;
-
-    async function syncActiveKeyId(jwk: JsonWebKey) {
-      const keyId = await ecPublicJwkThumbprintSha256(jwk);
-      if (!cancelled) {
-        setActivePrivateKeyId(keyId);
-      }
-    }
-
-    syncActiveKeyId(publicKeyJwk).catch(console.error);
+    setActivePrivateKeyId(activeKeyId);
 
     return () => {
-      cancelled = true;
       setActivePrivateKeyId(null);
     };
-  }, [keys?.publicKeyJwk]);
+  }, [activeKeyId]);
 
   useEffect(() => {
-    if (
-      !user?.username ||
-      !keys?.publicKeyJwk ||
-      keys.needsPrivateKeyDownload
-    ) {
+    if (!user?.username || !activeKeyId || keys?.needsPrivateKeyDownload) {
       return;
     }
 
     let cancelled = false;
-    const publicKeyJwk = keys.publicKeyJwk;
 
     async function warmupPrivateKey() {
-      const keyId = await ecPublicJwkThumbprintSha256(publicKeyJwk);
-      if (cancelled) {
+      const keyId = activeKeyId;
+      if (!keyId || cancelled) {
         return;
       }
 
@@ -118,7 +100,7 @@ export function PrivateKeyWarmup() {
     return () => {
       cancelled = true;
     };
-  }, [keys?.needsPrivateKeyDownload, keys?.publicKeyJwk, user?.username]);
+  }, [keys?.needsPrivateKeyDownload, activeKeyId, user?.username]);
 
   return null;
 }

@@ -12,10 +12,6 @@ import {
 import { decryptDekFromManifestPayload } from '@/crypto/manifestDecrypt.ts';
 import { assembleCommentExportPayloadJson } from '@/crypto/exportComment.ts';
 import { type ManifestEncryptedContent } from '@/crypto/manifestEncrypt.ts';
-import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from '@/crypto/jwkThumbprint.ts';
 import { assertUploadedPrivateKeyMatchesKeyId } from '@/crypto/privateKeyMaterial.ts';
 import {
   isPrivateKeyFileSelectionCancelled,
@@ -85,7 +81,9 @@ export function useEncryptCommentSteps(
   const [busyStep, setBusyStep] = useState<CommentBusyStep | null>(null);
 
   const demoReady = Boolean(demo);
-  const keysReady = Boolean(keys?.publicKey && keys?.publicKeyJwk);
+  // v10: the comment author is addressed by their v10 identity.
+  const senderIdentity = keys?.senderIdentity ?? null;
+  const keysReady = Boolean(senderIdentity);
   const keysLoading = Boolean(keys?.loading ?? true);
 
   const clearError = useCallback(() => {
@@ -146,10 +144,11 @@ export function useEncryptCommentSteps(
           'Uploaded private key does not match your stored public key.',
         );
 
+        // v10: unwrap the author's own shard through ML-KEM decapsulation.
         const rawDek = await decryptDekFromManifestPayload(
           demo.parentPayload,
           material.keyId,
-          material.ecdhPrivateKey,
+          material.mlKemPrivateKey,
         );
         rawDekRef.current = rawDek;
         setDekOutput(bytesToBase64(new Uint8Array(rawDek)));
@@ -307,8 +306,8 @@ export function useEncryptCommentSteps(
       return;
     }
 
-    const senderPublicKey = keys?.publicKey;
-    if (!senderPublicKey) {
+    const senderMlDsaPublicKey = senderIdentity?.mlDsaPublicKey;
+    if (!senderMlDsaPublicKey) {
       setError('Keys are not ready.');
       setErrorStep('assemble');
       return;
@@ -333,9 +332,11 @@ export function useEncryptCommentSteps(
         throw new Error('Demo feed post is not ready.');
       }
 
-      const signableBody = await buildCommentSignableBody({
+      // v10 comment v2: `senderMlDsaPublicKey` (ML-DSA-65 public key bytes)
+      // replaces the ES256 signing public key; signing is synchronous.
+      const signableBody = buildCommentSignableBody({
         messageId: demo.messageId,
-        senderPublicKey,
+        senderPublicKey: senderMlDsaPublicKey,
         hkdfSalt,
         encryptedContent,
       });
@@ -351,7 +352,7 @@ export function useEncryptCommentSteps(
     } finally {
       setBusyStep(null);
     }
-  }, [demo, keys?.publicKey, clearError]);
+  }, [demo, senderIdentity, clearError]);
 
   const runSignComment = useCallback(async () => {
     clearError();
@@ -360,8 +361,7 @@ export function useEncryptCommentSteps(
     setExportPayloadJson('');
     setExportPayloadDisplay('');
 
-    const senderPublicKeyJwk = keys?.publicKeyJwk;
-    if (!senderPublicKeyJwk) {
+    if (!senderIdentity) {
       setError('Keys are not ready.');
       setErrorStep('sign');
       return;
@@ -379,15 +379,14 @@ export function useEncryptCommentSteps(
       await withUploadedPrivateKey(async (material) => {
         assertUploadedPrivateKeyMatchesKeyId(
           material,
-          await ecPublicJwkThumbprintSha256(
-            slimEcPublicJwk(senderPublicKeyJwk),
-          ),
+          senderIdentity.keyId,
           'Uploaded private key does not match your stored public key.',
         );
 
-        const signedJson = await signCommentPayload(
+        // v10: ML-DSA-65 (FIPS 204) signing — synchronous.
+        const signedJson = signCommentPayload(
           signableBody,
-          material.ecdsaSignPrivateKey,
+          material.mlDsaSignPrivateKey,
         );
         const signedPayload = JSON.parse(signedJson) as CommentSignableBody & {
           senderSignature: string;
@@ -418,7 +417,7 @@ export function useEncryptCommentSteps(
     } finally {
       setBusyStep(null);
     }
-  }, [demo, keys?.publicKeyJwk, clearError]);
+  }, [demo, senderIdentity, clearError]);
 
   const canRunImportHkdfMaterial = Boolean(dekOutput);
   const canRunDeriveCommentKey = Boolean(hkdfMaterialFingerprintOutput);

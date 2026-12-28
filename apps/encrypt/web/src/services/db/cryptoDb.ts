@@ -1,7 +1,7 @@
 import { runDbMigrations } from './migrations/index.ts';
 
 export const DB_NAME = 'crypto-db';
-export const DB_VERSION = 10;
+export const DB_VERSION = 12;
 export const USERS_STORE = 'users';
 export const USERS_USERNAME_INDEX = 'username';
 export const MESSAGES_STORE = 'messages';
@@ -15,6 +15,16 @@ export const MESSAGE_KEY_MANIFEST_KEY_ID_INDEX = 'keyId';
 export const MESSAGE_KEY_MANIFEST_MESSAGE_ID_INDEX = 'messageId';
 export const ONE_TO_ONE_MESSAGES_STORE = 'oneToOneMessages';
 export const ONE_TO_ONE_THREAD_KEY_INDEX = 'threadKey';
+
+// v11 legacy archive stores — frozen copies of v9-era rows preserved by
+// migrations/v11ArchiveLegacyV9Data.ts so old data survives the PQ upgrade
+// (recovery / audit / a future import feature). Created on demand by the
+// migration only when the source store has rows; not part of the base schema.
+export const USERS_OLD_V9_STORE = 'users_old_v9';
+export const MESSAGES_OLD_V9_STORE = 'messages_old_v9';
+export const SHARES_OLD_V9_STORE = 'shares_old_v9';
+export const MESSAGE_KEY_MANIFEST_OLD_V9_STORE = 'messageKeyManifest_old_v9';
+export const ONE_TO_ONE_MESSAGES_OLD_V9_STORE = 'oneToOneMessages_old_v9';
 
 export function deleteCryptoDb(): Promise<void> {
   return new Promise((resolve, reject) => {

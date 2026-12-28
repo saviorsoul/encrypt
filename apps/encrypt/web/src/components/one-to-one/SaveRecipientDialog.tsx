@@ -63,7 +63,7 @@ export function SaveRecipientDialog({
     duplicateKeyError ??
     (publicKeyInput.importing
       ? 'Validating public key…'
-      : 'Paste x;y coordinates or a JSON object with x and y.');
+      : 'Paste the recipient’s public key material JSON (keyId, mlDsaPublicKey, mlKemPublicKey, bindingCredential).');
 
   const canSave =
     trimmedName.length > 0 &&
@@ -104,7 +104,7 @@ export function SaveRecipientDialog({
           }}
           fullWidth
           multiline
-          rows={6}
+          rows={8}
           margin="dense"
           disabled={saving}
           error={Boolean(publicKeyInput.jwkError || duplicateKeyError)}

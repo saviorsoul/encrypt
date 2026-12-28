@@ -1,28 +1,31 @@
 import { describe, expect, it, vi, beforeEach, afterEach } from 'vitest';
 import { setActivePrivateKeyId } from '@/crypto/activePrivateKeyId.ts';
-import * as electronSafeStoragePrivateKey from '@/crypto/electronSafeStoragePrivateKey.ts';
-import * as privateKeyMaterial from '@/crypto/privateKeyMaterial.ts';
-import * as privateKeyJwkPickers from '@/crypto/privateKeyJwkPickers.ts';
+// Spies target the real platform/core modules: the app-level shims
+// (`@/crypto/*.ts`) are pure re-exports, so spying on their namespaces would
+// not intercept the calls made inside `withUploadedPrivateKey`'s module graph.
+import * as electronSafeStoragePrivateKey from '@encrypt/platform/electronSafeStoragePrivateKey';
+import * as privateKeyMaterial from '@encrypt/core/crypto/privateKeyMaterial';
+import * as privateKeyJwkPickers from '@encrypt/platform/privateKeyJwkPickers';
 import { withUploadedPrivateKey } from '@/crypto/privateKeyFile.ts';
 import { getCachedPrivateKeyMaterial } from '@/crypto/sessionPrivateKeyStorage.ts';
 import {
   clearWindowElectron,
   setWindowElectron,
 } from '@/test/electronWindow.ts';
+import {
+  createTestPrivateKeyEnvelope,
+  createTestPrivateKeyMaterial,
+} from '@/test/privateKeyMaterialFixtures.ts';
 
-const testMaterial = {
-  keyId: 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
-  publicKey: { x: 'x', y: 'y' },
-  ecdhPrivateKey: {} as CryptoKey,
-  ecdsaSignPrivateKey: {} as CryptoKey,
-  senderPublicKey: {} as CryptoKey,
-};
+const testMaterial = createTestPrivateKeyMaterial(
+  'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+);
 
 describe('withUploadedPrivateKey (Electron safeStorage)', () => {
   const armSession = vi.fn();
-  const pickPrivateKeyJwkInElectronNativeDialog = vi.fn(async () => ({
-    kty: 'EC',
-  }));
+  const pickPrivateKeyJwkInElectronNativeDialog = vi.fn(async () =>
+    createTestPrivateKeyEnvelope(),
+  );
 
   beforeEach(() => {
     vi.restoreAllMocks();
@@ -50,7 +53,7 @@ describe('withUploadedPrivateKey (Electron safeStorage)', () => {
     vi.spyOn(
       privateKeyMaterial,
       'importUploadedPrivateKeyMaterial',
-    ).mockResolvedValue(testMaterial);
+    ).mockReturnValue(testMaterial);
     vi.spyOn(
       privateKeyJwkPickers,
       'pickPrivateKeyJwkInElectronNativeDialog',
@@ -82,7 +85,7 @@ describe('withUploadedPrivateKey (Electron safeStorage)', () => {
     vi.spyOn(
       electronSafeStoragePrivateKey,
       'loadPrivateKeyJwkFromElectronSafeStorage',
-    ).mockResolvedValue({ kty: 'EC' });
+    ).mockResolvedValue(createTestPrivateKeyEnvelope());
 
     await withUploadedPrivateKey(async () => 'ok');
 
@@ -119,7 +122,7 @@ describe('withUploadedPrivateKey (Electron safeStorage)', () => {
     vi.spyOn(
       electronSafeStoragePrivateKey,
       'loadPrivateKeyJwkFromElectronSafeStorage',
-    ).mockResolvedValue({ kty: 'EC' });
+    ).mockResolvedValue(createTestPrivateKeyEnvelope());
 
     await withUploadedPrivateKey(async () => 'ok');
 

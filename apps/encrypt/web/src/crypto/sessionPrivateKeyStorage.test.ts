@@ -7,18 +7,18 @@ import {
 } from '@/crypto/sessionPrivateKeyStorage.ts';
 import { setSessionPrivateKeyStorageEnabled } from '@/utils/sessionPrivateKeyPreference.ts';
 import { setWindowElectron } from '@/test/electronWindow.ts';
+import { createTestPrivateKeyMaterial } from '@/test/privateKeyMaterialFixtures.ts';
 
-const testMaterial = {
-  keyId: 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
-  publicKey: { x: 'x', y: 'y' },
-  ecdhPrivateKey: {} as CryptoKey,
-  ecdsaSignPrivateKey: {} as CryptoKey,
-  senderPublicKey: {} as CryptoKey,
-};
+const testMaterial = createTestPrivateKeyMaterial(
+  'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+);
 
 const clearElectronSafeStoragePrivateKeys = vi.hoisted(() => vi.fn());
 
-vi.mock('@/crypto/electronSafeStoragePrivateKey.ts', () => ({
+// Mock the platform module itself: `clearSessionPrivateKeyStorage` lives in
+// platform and imports the real module directly — mocking the app-level
+// re-export shim would not intercept that call.
+vi.mock('@encrypt/platform/electronSafeStoragePrivateKey', () => ({
   clearElectronSafeStoragePrivateKeys,
 }));
 

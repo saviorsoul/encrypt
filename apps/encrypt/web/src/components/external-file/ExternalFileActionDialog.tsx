@@ -34,7 +34,7 @@ export function ExternalFileActionDialog({
       return (
         <ExternalPrivateKeySignInDialog
           fileName={file.name}
-          jwk={classified.jwk}
+          envelope={classified.envelope}
           onClose={onClose}
           onComplete={onPrivateKeyLoginComplete}
         />
@@ -43,7 +43,7 @@ export function ExternalFileActionDialog({
       return (
         <ExternalAddRecipientDialog
           fileName={file.name}
-          jwk={classified.jwk}
+          material={classified.material}
           onClose={onClose}
           onSaved={onPublicKeySaved}
         />

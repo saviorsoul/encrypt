@@ -10,19 +10,25 @@ export function useDemoParentFeedMessage() {
   const [demo, setDemo] = useState<DemoParentFeedMessage | null>(null);
   const [error, setError] = useState<string | null>(null);
 
-  const keysReady = Boolean(keys?.publicKey);
+  // v10: the demo post is addressed to the user's ML-KEM public key, keyed by
+  // their ML-DSA-65 thumbprint (`senderIdentity`).
+  const senderIdentity = keys?.senderIdentity ?? null;
+  const keysReady = Boolean(senderIdentity);
   const loading =
     Boolean(keys?.loading ?? true) ||
     (keysReady && demo === null && error === null);
 
   useEffect(() => {
-    if (!keysReady || !keys?.publicKey) {
+    if (!senderIdentity) {
       return;
     }
 
     let cancelled = false;
 
-    loadDemoParentFeedMessage(keys.publicKey)
+    loadDemoParentFeedMessage({
+      keyId: senderIdentity.keyId,
+      mlKemPublicKey: senderIdentity.mlKemPublicKey,
+    })
       .then((next) => {
         if (!cancelled) {
           setDemo(next);
@@ -43,7 +49,7 @@ export function useDemoParentFeedMessage() {
     return () => {
       cancelled = true;
     };
-  }, [keys?.publicKey, keysReady]);
+  }, [senderIdentity, keysReady]);
 
   return { demo, loading, error, keysReady };
 }

@@ -20,6 +20,7 @@ import {
   getElectronPrivateKeyEncryptionStatus,
 } from '@encrypt/platform';
 import { importUploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
+import type { PrivateKeyEnvelope } from '@encrypt/core/crypto/pq/pqKeyEnvelope';
 import { isElectronApp } from '@encrypt/platform/isElectronApp';
 
 export {
@@ -63,14 +64,20 @@ function syncPlatformLoggedInKeySession(keyId: string): void {
   });
 }
 
+/**
+ * Register the sign-in private key envelope with safeStorage + session state.
+ *
+ * Proposal: `registerElectronPrivateKeyEnvelopeOnLogin` — name kept for
+ * call-site continuity.
+ */
 export async function registerElectronPrivateKeyOnLogin(
-  jwk: JsonWebKey,
+  envelope: PrivateKeyEnvelope,
 ): Promise<void> {
   if (!hasPlatformSafeStorageBridge()) {
     return;
   }
 
-  const material = await importUploadedPrivateKeyMaterial(jwk);
+  const material = importUploadedPrivateKeyMaterial(envelope);
   syncPlatformLoggedInKeySession(material.keyId);
-  await registerElectronPrivateKey(jwk);
+  await registerElectronPrivateKey(envelope);
 }

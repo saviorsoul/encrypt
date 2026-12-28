@@ -19,6 +19,7 @@ import {
   completePrivateKeySignIn,
 } from '@/crypto/loginFromPrivateKey.ts';
 import { readPrivateKeyJwkFromFile } from '@/crypto/privateKeyFile.ts';
+import type { PrivateKeyEnvelope } from '@encrypt/core/crypto/pq/pqKeyEnvelope';
 import { LAST_USERNAME_STORAGE_KEY } from '@/components/providers/AuthProvider.tsx';
 import { useExternalFileContext } from '@/components/providers/ExternalFileProvider.tsx';
 import { useAuth } from '@/hooks/useAuth.ts';
@@ -147,10 +148,12 @@ export function LoginPage() {
   };
 
   const completePrivateKeyLogin = async (
-    privateJwk: JsonWebKey,
+    // v10: the sign-in artifact is the ADR 0025 private key envelope
+    // (ML-DSA-65 + ML-KEM-768), not a bare P-256 JWK.
+    envelope: PrivateKeyEnvelope,
     usernameHint?: string,
   ) => {
-    await completePrivateKeySignIn(privateJwk, login, usernameHint);
+    await completePrivateKeySignIn(envelope, login, usernameHint);
   };
 
   const handlePrivateKeyFileChange = (
@@ -171,12 +174,12 @@ export function LoginPage() {
 
     void (async () => {
       try {
-        const privateJwk = await readPrivateKeyJwkFromFile(file);
-        const lookup = await lookupPrivateKeyUser(privateJwk);
+        const envelope = await readPrivateKeyJwkFromFile(file);
+        const lookup = await lookupPrivateKeyUser(envelope);
 
         if (lookup.status === 'known') {
           setPrivateKeyNeedsUsername(false);
-          await completePrivateKeyLogin(privateJwk);
+          await completePrivateKeyLogin(envelope);
           return;
         }
 
@@ -218,8 +221,8 @@ export function LoginPage() {
       setSubmitting(true);
       setUsernameError(null);
       try {
-        const privateJwk = await readPrivateKeyJwkFromFile(privateKeyFile);
-        await completePrivateKeyLogin(privateJwk, username);
+        const envelope = await readPrivateKeyJwkFromFile(privateKeyFile);
+        await completePrivateKeyLogin(envelope, username);
       } catch (error) {
         setUsernameError(
           errorMessage(error, 'Could not sign in with that private key.'),

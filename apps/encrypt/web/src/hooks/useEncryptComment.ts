@@ -1,7 +1,6 @@
 import { useState, useCallback } from 'react';
 import { useKeysContext } from '@/hooks/useKeysContext.ts';
 import { encryptCommentWithMessageKey } from '@/crypto/commentCrypto.ts';
-import { ecPublicJwkThumbprintSha256 } from '@/crypto/jwkThumbprint.ts';
 import { assertUploadedPrivateKeyMatchesKeyId } from '@/crypto/privateKeyMaterial.ts';
 import {
   isPrivateKeyFileSelectionCancelled,
@@ -28,12 +27,15 @@ export function useEncryptComment({
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
-  const keysReady = Boolean(keys?.publicKey && keys?.publicKeyJwk);
+  // v10: the comment author is addressed by their v10 identity
+  // (`senderIdentity` — ML-DSA-65 + ML-KEM-768 public keys).
+  const senderIdentity = keys?.senderIdentity ?? null;
+  const keysReady = Boolean(senderIdentity);
 
   const handlePost = useCallback(async () => {
     setError(null);
 
-    if (!keys?.publicKey || !keys?.publicKeyJwk) {
+    if (!senderIdentity) {
       setError('Keys are not ready yet.');
       return;
     }
@@ -49,7 +51,7 @@ export function useEncryptComment({
       await withUploadedPrivateKey(async (material) => {
         assertUploadedPrivateKeyMatchesKeyId(
           material,
-          await ecPublicJwkThumbprintSha256(keys.publicKeyJwk!),
+          senderIdentity.keyId,
           'Uploaded private key does not match your stored public key.',
         );
         const recipientKeyId = material.keyId;
@@ -69,14 +71,16 @@ export function useEncryptComment({
           );
         }
 
+        // v10 comment v2: ML-KEM decapsulation of the author's own shard +
+        // ML-DSA-65 signing (ADR 0024).
         const payload = await encryptCommentWithMessageKey(
           trimmed,
           messageId,
           parentMessage.payload,
           recipientKeyId,
-          material.ecdhPrivateKey,
-          keys.publicKey!,
-          material.ecdsaSignPrivateKey,
+          material.mlKemPrivateKey,
+          senderIdentity.mlDsaPublicKey,
+          material.mlDsaSignPrivateKey,
         );
         const savedComment = await saveStoredComment(messageId, payload);
         setCommentText('');
@@ -90,7 +94,7 @@ export function useEncryptComment({
     } finally {
       setBusy(false);
     }
-  }, [commentText, keys, messageId, onCommentPosted]);
+  }, [commentText, senderIdentity, messageId, onCommentPosted]);
 
   const keysLoading = Boolean(keys?.loading ?? true);
 

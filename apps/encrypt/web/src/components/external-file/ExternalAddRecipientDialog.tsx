@@ -8,10 +8,8 @@ import DialogTitle from '@mui/material/DialogTitle';
 import Stack from '@mui/material/Stack';
 import TextField from '@mui/material/TextField';
 import Typography from '@mui/material/Typography';
-import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from '@/crypto/jwkThumbprint.ts';
+import type { PublicKeyMaterial } from '@encrypt/core/crypto/pq/pqPublicKeyMaterial';
+import { base64ToBytes } from '@/utils/bytes.ts';
 import { useAuth } from '@/hooks/useAuth.ts';
 import {
   usePrivateKeyOnboardingGuard,
@@ -27,7 +25,8 @@ import { useNavigate } from 'react-router-dom';
 
 type ExternalAddRecipientDialogProps = {
   fileName: string;
-  jwk: JsonWebKey;
+  /** v10: the peer's public key material (ML-DSA-65 + ML-KEM-768). */
+  material: PublicKeyMaterial;
   onClose: () => void;
   onSaved: () => void;
 };
@@ -56,7 +55,7 @@ function getPublicKeyDisabledReason(
 
 export function ExternalAddRecipientDialog({
   fileName,
-  jwk,
+  material,
   onClose,
   onSaved,
 }: ExternalAddRecipientDialogProps) {
@@ -104,8 +103,12 @@ export function ExternalAddRecipientDialog({
           return;
         }
 
-        const keyId = await ecPublicJwkThumbprintSha256(slimEcPublicJwk(jwk));
-        const existingKey = await loadStoredPublicKeyMaterialByKeyId(keyId);
+        // v10: the keyId is the material's ML-DSA-65 thumbprint; saving a
+        // recipient stores both public keys (signing + agreement) plus the
+        // owner-signed binding credential from the exchanged material.
+        const existingKey = await loadStoredPublicKeyMaterialByKeyId(
+          material.keyId,
+        );
         if (existingKey) {
           setError(
             existingKey.username
@@ -115,7 +118,12 @@ export function ExternalAddRecipientDialog({
           return;
         }
 
-        await saveStoredRecipientForUsername(trimmedName, jwk);
+        await saveStoredRecipientForUsername(
+          trimmedName,
+          base64ToBytes(material.mlDsaPublicKey),
+          base64ToBytes(material.mlKemPublicKey),
+          material.bindingCredential,
+        );
         onSaved();
         navigate('/', { replace: true });
       } catch (caught) {
@@ -124,7 +132,7 @@ export function ExternalAddRecipientDialog({
         setBusy(false);
       }
     })();
-  }, [jwk, navigate, onSaved, recipientName]);
+  }, [material, navigate, onSaved, recipientName]);
 
   return (
     <AppDialog open fullWidth maxWidth="sm">

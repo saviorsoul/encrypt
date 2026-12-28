@@ -8,7 +8,7 @@ import useMediaQuery from '@mui/material/useMediaQuery';
 import { useSessionPrivateKeyPreference } from '@/components/providers/SessionPrivateKeyProvider.tsx';
 
 const WEB_TOOLTIP =
-  'Keep your private key in memory. When enabled, your private key is kept as non-extractable way for this tab so you do not need to select the file each time. Refreshing the app clears the keys.';
+  'Keep your private key in memory. When enabled, your private key is kept in memory for this tab so you do not need to select the file each time. Refreshing the app clears the keys.';
 
 const tooltipSlotProps = {
   tooltip: { sx: { maxWidth: 320 } },
@@ -58,7 +58,12 @@ export function SessionPrivateKeyNavSwitch() {
   }
 
   return (
-    <Tooltip title={WEB_TOOLTIP} describeChild arrow slotProps={tooltipSlotProps}>
+    <Tooltip
+      title={WEB_TOOLTIP}
+      describeChild
+      arrow
+      slotProps={tooltipSlotProps}
+    >
       <span style={{ display: 'inline-flex', alignItems: 'center' }}>
         {switchControl}
       </span>

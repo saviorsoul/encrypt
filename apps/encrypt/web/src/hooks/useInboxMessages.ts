@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useState } from 'react';
 import { useKeysContext } from '@/hooks/useKeysContext.ts';
-import { ecPublicJwkThumbprintSha256 } from '@/crypto/jwkThumbprint.ts';
 import {
   listStoredMessagesForRecipientKeyId,
   getStoredMessageById,
@@ -13,15 +12,6 @@ import { isShareDelivery } from '@/crypto/manifestShare.ts';
 
 export type InboxMessage = StoredMessage;
 
-function ecPublicJwkIdentity(
-  jwk: JsonWebKey | null | undefined,
-): string | null {
-  if (!jwk?.x || !jwk?.y) {
-    return null;
-  }
-  return `${jwk.x}\0${jwk.y}`;
-}
-
 export function useInboxMessages() {
   const keys = useKeysContext();
   const [messages, setMessages] = useState<InboxMessage[]>([]);
@@ -29,41 +19,28 @@ export function useInboxMessages() {
   const [error, setError] = useState<string | null>(null);
   const [recipientKeyId, setRecipientKeyId] = useState<string | null>(null);
   const [hasLoadedOnce, setHasLoadedOnce] = useState(false);
-  const [prevPublicKeyJwkIdentity, setPrevPublicKeyJwkIdentity] = useState<
-    string | null
-  >(null);
   const [prevRecipientKeyId, setPrevRecipientKeyId] = useState<
     string | null | undefined
   >(undefined);
 
-  const publicKeyJwkIdentity = ecPublicJwkIdentity(keys?.publicKeyJwk);
+  // v10: the inbox address is the sender's ML-DSA-65 keyId directly (a stable
+  // string) — replaces the v9 async ECDH JWK thumbprint derivation.
+  const senderKeyId = keys?.senderIdentity?.keyId ?? null;
 
-  if (publicKeyJwkIdentity !== prevPublicKeyJwkIdentity) {
-    setPrevPublicKeyJwkIdentity(publicKeyJwkIdentity);
-    if (!publicKeyJwkIdentity) {
-      setRecipientKeyId(null);
+  if (senderKeyId !== prevRecipientKeyId) {
+    setPrevRecipientKeyId(senderKeyId);
+    setRecipientKeyId(senderKeyId);
+    if (!senderKeyId) {
+      setMessages([]);
+      setLoading(false);
+      setHasLoadedOnce(false);
+    } else {
+      setError(null);
+      if (!hasLoadedOnce) {
+        setLoading(true);
+      }
     }
   }
-
-  useEffect(() => {
-    const jwk = keys?.publicKeyJwk;
-    if (!publicKeyJwkIdentity || !jwk) {
-      return;
-    }
-
-    let cancelled = false;
-    void ecPublicJwkThumbprintSha256(jwk).then((id) => {
-      if (!cancelled) {
-        setRecipientKeyId(id);
-      }
-    });
-
-    return () => {
-      cancelled = true;
-    };
-    // Intentionally omit keys?.publicKeyJwk: object identity can change each render while x/y do not.
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- publicKeyJwkIdentity is the stable semantic dependency
-  }, [publicKeyJwkIdentity]);
 
   if (recipientKeyId !== prevRecipientKeyId) {
     setPrevRecipientKeyId(recipientKeyId);

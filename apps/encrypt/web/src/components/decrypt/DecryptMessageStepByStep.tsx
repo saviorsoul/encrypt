@@ -16,8 +16,8 @@ import {
   useDecryptManifestSteps,
   type DecryptContentExample,
   type DecryptDeriveKekExample,
-  type DecryptEcdheSharedSecretExample,
   type DecryptImportHkdfMaterialExample,
+  type DecryptKemDecapsulationExample,
   type DecryptDekExample,
   type DecryptVerifyExample,
 } from '@/hooks/useDecryptManifestSteps.ts';
@@ -27,16 +27,16 @@ type DecryptMessageStepByStepProps = {
 };
 
 const VERIFY_STEP_DESCRIPTION =
-  'Parse the signed JSON payload and verify senderSignature with senderPublicJwk using ECDSA P-256 / SHA-256 (ES256). Recipients should confirm the manifest was produced by the claimed sender and was not tampered with after signing before recovering keys or decrypting the message.';
+  'Parse the signed JSON payload and verify senderSignature with senderMlDsaPublicKey using ML-DSA-65 (Dilithium, FIPS 204). Recipients should confirm the manifest was produced by the claimed sender and was not tampered with after signing before recovering keys or decrypting the message.';
 
 const EXTRACT_STEP_DESCRIPTION =
-  'After signature verification, read the fields needed for decryption: ephemeralPublicKey from step 2 of encryption, encryptedContent (message IV and ciphertext), and the keyManifest entry for mock recipient 001 (Encrypted DEK, KEK encryption IV, HKDF salt).';
+  'After signature verification, read the fields needed for decryption: the sender’s ML-DSA-65 public key, encryptedContent (message IV and ciphertext), and the keyManifest entry for mock recipient 001 (KEM ciphertext, Encrypted DEK, KEK encryption IV, HKDF salt).';
 
-const ECDHE_STEP_DESCRIPTION =
-  'Combine the mock recipient 001 ECDH private key with ephemeralPublicKey from the manifest to reproduce the same ECDH shared secret the sender derived with their one-time agreement private key and that recipient’s public key. Only that shared secret feeds the HKDF steps that recover the KEK.';
+const KEM_DECAPSULATION_STEP_DESCRIPTION =
+  'Decapsulate the shard’s kemCiphertext with the mock recipient 001 ML-KEM-768 private key to reproduce the shared secret the sender derived when encapsulating for that recipient. Only that shared secret feeds the HKDF steps that recover the KEK.';
 
 const IMPORT_HKDF_MATERIAL_STEP_DESCRIPTION =
-  'Import the ECDH shared secret as HKDF key material—the same Web Crypto step the sender ran before HKDF expand. The fingerprint shown is SHA-256 of the shared secret bytes; the HKDF key object itself cannot be exported as raw bytes from the browser.';
+  'Import the ML-KEM shared secret as HKDF key material—the same Web Crypto step the sender ran before HKDF expand. The fingerprint shown is SHA-256 of the shared secret bytes; the HKDF key object itself cannot be exported as raw bytes from the browser.';
 
 const HKDF_STEP_DESCRIPTION =
   'HKDF expand uses the imported material, the salt from your key manifest entry, and the fixed info string to re-derive the AES-256-GCM KEK the sender used to encrypt the DEK.';
@@ -57,16 +57,16 @@ function VerifySignatureExampleCaption({
       <StepOutputTextField
         color="success"
         tooltipMessage="From payload — used to verify signature"
-        label="senderPublicJwk"
-        value={example?.senderPublicJwk ?? ''}
+        label="senderMlDsaPublicKey (Base64)"
+        value={example?.senderMlDsaPublicKey ?? ''}
         multiline
-        rows={6}
+        rows={8}
         fullWidth
         slotProps={{ input: { readOnly: true } }}
       />
       <StepOutputTextField
         color="success"
-        tooltipMessage="ES256 signature over unsigned manifest body"
+        tooltipMessage="ML-DSA-65 signature over unsigned manifest body"
         label="senderSignature (Base64)"
         value={example?.senderSignature ?? ''}
         multiline
@@ -83,34 +83,18 @@ function VerifySignatureExampleCaption({
   );
 }
 
-function DecryptEcdheSharedSecretExampleCaption({
+function DecryptKemDecapsulationExampleCaption({
   example,
 }: {
-  example: DecryptEcdheSharedSecretExample | null;
+  example: DecryptKemDecapsulationExample | null;
 }) {
   return (
     <StepExampleGrid>
       <StepOutputTextField
-        tooltipMessage="Mock recipient 001 ECDH private key (demo only)"
-        label="Mock recipient 001 private key (ECDH)"
-        value={example?.recipientPrivateJwk ?? ''}
-        multiline
-        rows={7}
-        fullWidth
-        slotProps={{ input: { readOnly: true } }}
-      />
-      <Typography
-        variant="body2"
-        color="text.secondary"
-        sx={{ textAlign: 'center', px: { md: 0.5 } }}
-      >
-        +
-      </Typography>
-      <StepOutputTextField
         color="success"
-        tooltipMessage="From manifest (sender step 2)"
-        label="Ephemeral agreement public key"
-        value={example?.ephemeralPublicKey ?? ''}
+        tooltipMessage="From the recipient's key manifest shard"
+        label="KEM ciphertext (Base64)"
+        value={example?.kemCiphertextBase64 ?? ''}
         multiline
         rows={6}
         fullWidth
@@ -121,7 +105,7 @@ function DecryptEcdheSharedSecretExampleCaption({
         color="text.secondary"
         sx={{ textAlign: 'center', px: { md: 0.5 } }}
       >
-        → ECDH →
+        + mock recipient 001 ML-KEM private key → decapsulate →
       </Typography>
       <StepOutputTextField
         color="error"
@@ -182,7 +166,7 @@ function DecryptDeriveKekExampleCaption({
   return (
     <StepExampleGrid>
       <StepOutputTextField
-        label="HKDF material (step 4, SHA-256 of ECDHE secret)"
+        label="HKDF material (step 4, SHA-256 of KEM shared secret)"
         value={example?.hkdfMaterialFingerprintBase64 ?? ''}
         multiline
         minRows={2}
@@ -475,10 +459,10 @@ const DecryptStepsPanel = memo(function DecryptStepsPanel({
         </StepActionRow>
         <StepOutputTextField
           color="success"
-          label="Ephemeral agreement public key"
-          value={steps.ephemeralPublicKeyOutput}
+          label="Sender ML-DSA-65 public key"
+          value={steps.senderMlDsaPublicKeyOutput}
           multiline
-          rows={6}
+          rows={8}
           fullWidth
           slotProps={{ input: { readOnly: true } }}
         />
@@ -516,15 +500,15 @@ const DecryptStepsPanel = memo(function DecryptStepsPanel({
         <StepActionRow
           content={
             <StepInfoAlert number={3} flow="decrypt">
-              {ECDHE_STEP_DESCRIPTION}
+              {KEM_DECAPSULATION_STEP_DESCRIPTION}
             </StepInfoAlert>
           }
         >
           <Button
             variant="outlined"
             color="info"
-            loading={steps.busyStep === 'ecdhe'}
-            onClick={steps.runEcdhe}
+            loading={steps.busyStep === 'kemDecaps'}
+            onClick={steps.runKemDecapsulation}
             disabled={
               steps.keysLoading ||
               !steps.decryptMockKeysReady ||
@@ -532,11 +516,11 @@ const DecryptStepsPanel = memo(function DecryptStepsPanel({
               steps.busyStep !== null
             }
           >
-            Run ECDH
+            Run ML-KEM decapsulation
           </Button>
         </StepActionRow>
-        <DecryptEcdheSharedSecretExampleCaption
-          example={steps.ecdheSharedSecretExample}
+        <DecryptKemDecapsulationExampleCaption
+          example={steps.kemDecapsulationExample}
         />
       </ManifestStepSection>
 
@@ -555,7 +539,7 @@ const DecryptStepsPanel = memo(function DecryptStepsPanel({
             onClick={steps.runImportHkdfMaterial}
             disabled={
               steps.keysLoading ||
-              !steps.hasEcdheDone ||
+              !steps.hasKemDecapsDone ||
               steps.busyStep !== null
             }
           >

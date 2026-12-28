@@ -1,18 +1,25 @@
-import { importPublicKeyExtractable } from '@/crypto/ecdhKeys.ts';
-import { ecPublicJwkThumbprintFromCryptoKey } from '@/crypto/jwkThumbprint.ts';
+import { mlDsaPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
 import type { ManifestPayload } from '@/types/manifest.ts';
 import type { ThreadSide } from '@/types/oneToOne.ts';
 
-export async function resolveMessageSideFromManifestSender(
+/**
+ * Resolve which side of a 1:1 thread sent a manifest.
+ *
+ * Signature change vs v9: the sender identity is now the ML-DSA-65 public key
+ * carried in the manifest core (`senderMlDsaPublicKey`); its v10 address is
+ * the synchronous SHA-256 thumbprint (`mlDsaPublicKeyKeyId`), replacing the
+ * async ECDH JWK thumbprint. Proposal: rename to
+ * `resolveMessageSideFromManifestSenderMlDsa` — kept for call-site continuity.
+ */
+export function resolveMessageSideFromManifestSender(
   manifest: ManifestPayload,
   senderKeyId: string | null,
   recipientKeyId: string | null,
-): Promise<ThreadSide> {
-  const manifestSenderKey = await importPublicKeyExtractable(
-    manifest.senderPublicJwk,
+): ThreadSide {
+  const manifestSenderKeyId = mlDsaPublicKeyKeyId(
+    mlDsaPublicKeyFromBase64(manifest.senderMlDsaPublicKey),
   );
-  const manifestSenderKeyId =
-    await ecPublicJwkThumbprintFromCryptoKey(manifestSenderKey);
 
   if (senderKeyId && manifestSenderKeyId === senderKeyId) {
     return 'sender';
@@ -22,6 +29,6 @@ export async function resolveMessageSideFromManifestSender(
   }
 
   throw new Error(
-    'Manifest sender does not match the sender or recipient publicKeyJwk.',
+    'Manifest sender does not match the sender or recipient key of this conversation.',
   );
 }

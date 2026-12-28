@@ -1,4 +1,5 @@
-import { ecPublicJwkThumbprintSha256 } from '@/crypto/jwkThumbprint.ts';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
+import { mlDsaPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
 import { listStoredUsers } from '@/services/db/storedPublicKeys.ts';
 import { parseImportPayloadText } from '@/utils/parseImportPayloadText.ts';
 import { validateBaseJsonText } from '@/utils/validateBaseJsonText.ts';
@@ -17,6 +18,29 @@ export async function resolveUsernameForKeyId(
   return match?.username ?? UNKNOWN_SENDER_LABEL;
 }
 
+/**
+ * v10 sender addressing (ADR 0024 / migration plan §6.1): the sender's
+ * `keyId` is the base64url SHA-256 thumbprint of the sender's ML-DSA-65
+ * public key — replacing the v9 P-256 JWK thumbprint
+ * (`ecPublicJwkThumbprintSha256`) over `senderPublicJwk` /
+ * `sharerPublicJwk`, which v10 cores/shares no longer carry.
+ *
+ * Returns `null` for missing or malformed key material: the label path runs
+ * on untrusted import text and must never throw — an unresolvable sender
+ * degrades to {@link UNKNOWN_SENDER_LABEL}.
+ */
+function keyIdFromMlDsaPublicKeyBase64(value: unknown): string | null {
+  if (typeof value !== 'string' || !value) {
+    return null;
+  }
+  try {
+    // `mlDsaPublicKeyFromBase64` is fail-closed on Base64 and key length.
+    return mlDsaPublicKeyKeyId(mlDsaPublicKeyFromBase64(value));
+  } catch {
+    return null;
+  }
+}
+
 export async function resolveSenderLabelFromImportText(
   manifestText: string,
 ): Promise<string> {
@@ -26,25 +50,24 @@ export async function resolveSenderLabelFromImportText(
   }
 
   if (parsed.payload.kind === 'share') {
-    const shareBase = validateBaseJsonText(
-      JSON.stringify(parsed.payload.share),
-    );
-    if (shareBase.ok === false || !shareBase.parsed.sharerPublicJwk) {
-      return UNKNOWN_SENDER_LABEL;
-    }
-    const senderKeyId = await ecPublicJwkThumbprintSha256(
-      shareBase.parsed.sharerPublicJwk as JsonWebKey,
+    // Share v2 (ADR 0024): `sharerMlDsaPublicKey` replaces the v1
+    // `sharerPublicJwk`. The share object is already structurally validated
+    // by `parseImportPayloadText`; the typeof/length check above stays
+    // fail-closed on the unchecked field casts.
+    const senderKeyId = keyIdFromMlDsaPublicKeyBase64(
+      parsed.payload.share.sharerMlDsaPublicKey,
     );
     return resolveUsernameForKeyId(senderKeyId);
   }
 
   const manifestBase = validateBaseJsonText(parsed.payload.fullPayloadJson);
-  if (manifestBase.ok === false || !manifestBase.parsed.senderPublicJwk) {
+  if (manifestBase.ok === false) {
     return UNKNOWN_SENDER_LABEL;
   }
 
-  const senderKeyId = await ecPublicJwkThumbprintSha256(
-    manifestBase.parsed.senderPublicJwk as JsonWebKey,
+  // v10 core: `senderMlDsaPublicKey` replaces the v1 `senderPublicJwk`.
+  const senderKeyId = keyIdFromMlDsaPublicKeyBase64(
+    manifestBase.parsed.senderMlDsaPublicKey,
   );
   return resolveUsernameForKeyId(senderKeyId);
 }

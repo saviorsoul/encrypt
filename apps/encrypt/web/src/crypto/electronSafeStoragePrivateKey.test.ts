@@ -14,15 +14,15 @@ import {
   clearWindowElectron,
   setWindowElectron,
 } from '@/test/electronWindow.ts';
+import {
+  createTestPrivateKeyEnvelope,
+  createTestPrivateKeyMaterial,
+} from '@/test/privateKeyMaterialFixtures.ts';
 
-const testJwk = { kty: 'EC', crv: 'P-256', x: 'x', y: 'y', d: 'd' };
-const testMaterial = {
-  keyId: 'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
-  publicKey: { x: 'x', y: 'y' },
-  ecdhPrivateKey: {} as CryptoKey,
-  ecdsaSignPrivateKey: {} as CryptoKey,
-  senderPublicKey: {} as CryptoKey,
-};
+const testEnvelope = createTestPrivateKeyEnvelope();
+const testMaterial = createTestPrivateKeyMaterial(
+  'abcdefghijklmnopqrstuvwxyz0123456789ABCDEFG',
+);
 
 describe('registerElectronPrivateKey', () => {
   const store = vi.fn();
@@ -60,7 +60,7 @@ describe('registerElectronPrivateKey', () => {
     vi.spyOn(
       privateKeyMaterial,
       'importUploadedPrivateKeyMaterial',
-    ).mockResolvedValue(testMaterial);
+    ).mockReturnValue(testMaterial);
   });
 
   afterEach(() => {
@@ -70,7 +70,7 @@ describe('registerElectronPrivateKey', () => {
   it('skips safeStorage store when the key is already cached', async () => {
     cachePrivateKeyMaterial(testMaterial);
 
-    await registerElectronPrivateKey(testJwk);
+    await registerElectronPrivateKey(testEnvelope);
 
     expect(store).not.toHaveBeenCalled();
     expect(getCachedPrivateKeyMaterial()).toEqual(testMaterial);
@@ -79,7 +79,7 @@ describe('registerElectronPrivateKey', () => {
   it('skips safeStorage store when the key is already on disk', async () => {
     has.mockResolvedValue(true);
 
-    await registerElectronPrivateKey(testJwk);
+    await registerElectronPrivateKey(testEnvelope);
 
     expect(store).not.toHaveBeenCalled();
     expect(getCachedPrivateKeyMaterial()).toEqual(testMaterial);
@@ -89,7 +89,7 @@ describe('registerElectronPrivateKey', () => {
   it('warms cache without store when keychain IPC is already locked', async () => {
     has.mockRejectedValue(new Error(ELECTRON_KEYCHAIN_LOCKED));
 
-    await registerElectronPrivateKey(testJwk);
+    await registerElectronPrivateKey(testEnvelope);
 
     expect(store).not.toHaveBeenCalled();
     expect(getCachedPrivateKeyMaterial()).toEqual(testMaterial);
@@ -99,7 +99,7 @@ describe('registerElectronPrivateKey', () => {
   it('stores to safeStorage on first registration', async () => {
     has.mockResolvedValue(false);
 
-    await registerElectronPrivateKey(testJwk);
+    await registerElectronPrivateKey(testEnvelope);
 
     expect(store).toHaveBeenCalledTimes(1);
     expect(getCachedPrivateKeyMaterial()).toEqual(testMaterial);
@@ -138,7 +138,7 @@ describe('registerElectronPrivateKeyOnLogin', () => {
     vi.spyOn(
       privateKeyMaterial,
       'importUploadedPrivateKeyMaterial',
-    ).mockResolvedValue(testMaterial);
+    ).mockReturnValue(testMaterial);
   });
 
   afterEach(() => {
@@ -146,7 +146,7 @@ describe('registerElectronPrivateKeyOnLogin', () => {
   });
 
   it('syncs tray auth and stores the key during sign-in', async () => {
-    await registerElectronPrivateKeyOnLogin(testJwk);
+    await registerElectronPrivateKeyOnLogin(testEnvelope);
 
     expect(setTrayAuthState).toHaveBeenCalledWith({
       isLoggedIn: true,
