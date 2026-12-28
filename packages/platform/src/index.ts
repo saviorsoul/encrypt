@@ -13,8 +13,8 @@ export {
   pickPrivateKeyJwkFileWithName,
   pickPrivateKeyJwkInElectronNativeDialog,
   readPrivateKeyJwkFromFile,
-  parsePrivateKeyJwkText,
-  readPrivateKeyJwkFromText,
+  parsePrivateKeyEnvelopeText,
+  readPrivateKeyEnvelopeFromText,
 } from './privateKeyFile.ts';
 export {
   cachePrivateKeyMaterial,

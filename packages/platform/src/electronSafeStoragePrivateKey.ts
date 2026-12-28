@@ -1,4 +1,8 @@
-import { slimEcPrivateJwk } from '@encrypt/core/crypto/jwkThumbprint';
+import {
+  privateKeyEnvelopeToText,
+  tryParsePrivateKeyEnvelopeText,
+  type PrivateKeyEnvelope,
+} from '@encrypt/core/crypto/pq/pqKeyEnvelope';
 import {
   importUploadedPrivateKeyMaterial,
   PrivateKeyMismatchError,
@@ -8,7 +12,6 @@ import {
   cachePrivateKeyMaterial,
   getCachedPrivateKeyMaterial,
 } from './sessionPrivateKeyStorage.ts';
-import { parsePrivateKeyJwkText } from './privateKeyJwkText.ts';
 import { isElectronApp } from './isElectronApp.ts';
 import { getPrivateKeySafeStorageBridge } from './platformBridge.ts';
 import { setPrivateKeySafeStorageAuthState } from './privateKeySafeStorageSession.ts';
@@ -88,9 +91,16 @@ export async function hasElectronStoredPrivateKey(
   return getPrivateKeySafeStorageBridge()!.has(keyId);
 }
 
+/**
+ * Persist a private key envelope (ADR 0025) to the OS keychain.
+ *
+ * The bridge field is still called `jwkText` (it is opaque secret text), but
+ * the payload is now the pretty-printed envelope. Proposal: rename the bridge
+ * field to `keyText`/`secretText` in the next native-bridge revision.
+ */
 export async function persistPrivateKeyJwkToElectronSafeStorage(
   keyId: string,
-  jwk: JsonWebKey,
+  envelope: PrivateKeyEnvelope,
 ): Promise<void> {
   if (!hasPlatformSafeStorageBridge()) {
     return;
@@ -104,13 +114,20 @@ export async function persistPrivateKeyJwkToElectronSafeStorage(
   }
 
   await beginElectronPrivateKeySession(keyId);
-  const jwkText = JSON.stringify(slimEcPrivateJwk(jwk));
-  await getPrivateKeySafeStorageBridge()!.store(keyId, jwkText);
+  const envelopeText = privateKeyEnvelopeToText(envelope);
+  await getPrivateKeySafeStorageBridge()!.store(keyId, envelopeText);
 }
 
+/**
+ * Load the stored private key envelope for `keyId` (null when absent or
+ * unparseable).
+ *
+ * Proposal: `loadPrivateKeyEnvelopeFromElectronSafeStorage` — name kept for
+ * call-site continuity.
+ */
 export async function loadPrivateKeyJwkFromElectronSafeStorage(
   keyId: string,
-): Promise<JsonWebKey | null> {
+): Promise<PrivateKeyEnvelope | null> {
   if (!hasPlatformSafeStorageBridge() || !keyId) {
     return null;
   }
@@ -121,12 +138,12 @@ export async function loadPrivateKeyJwkFromElectronSafeStorage(
     return null;
   }
 
-  const parsed = parsePrivateKeyJwkText(result.jwkText);
-  if (!parsed.ok) {
+  const parsed = tryParsePrivateKeyEnvelopeText(result.jwkText);
+  if (parsed.ok === false) {
     return null;
   }
 
-  return parsed.jwk;
+  return parsed.envelope;
 }
 
 export function clearElectronSafeStoragePrivateKeys(): void {
@@ -162,14 +179,20 @@ export function syncPlatformSafeStorageAuthState(keyId: string): void {
   window.capacitorBridge?.setAuthState?.({ isLoggedIn: true, keyId });
 }
 
+/**
+ * Register the signed-in user's private key envelope with safeStorage.
+ *
+ * Proposal: `registerElectronPrivateKeyEnvelope` — name kept for call-site
+ * continuity.
+ */
 export async function registerElectronPrivateKey(
-  jwk: JsonWebKey,
+  envelope: PrivateKeyEnvelope,
 ): Promise<void> {
   if (!hasPlatformSafeStorageBridge()) {
     return;
   }
 
-  const material = await importUploadedPrivateKeyMaterial(jwk);
+  const material = importUploadedPrivateKeyMaterial(envelope);
   const cached = getCachedPrivateKeyMaterial();
   if (cached?.keyId === material.keyId) {
     return;
@@ -191,22 +214,28 @@ export async function registerElectronPrivateKey(
     return;
   }
 
-  await persistPrivateKeyJwkToElectronSafeStorage(material.keyId, jwk);
+  await persistPrivateKeyJwkToElectronSafeStorage(material.keyId, envelope);
   cachePrivateKeyMaterial(material);
 }
 
+/**
+ * Import + register a picked private key envelope for an account, verifying
+ * the envelope's keyId matches.
+ *
+ * Proposal: `importElectronPrivateKeyEnvelopeForAccount` — name kept.
+ */
 export async function importElectronPrivateKeyForAccount(
   keyId: string,
-  jwk: JsonWebKey,
+  envelope: PrivateKeyEnvelope,
 ): Promise<void> {
-  const material = await importUploadedPrivateKeyMaterial(jwk);
+  const material = importUploadedPrivateKeyMaterial(envelope);
   if (material.keyId !== keyId) {
     throw new PrivateKeyMismatchError(
       'Selected private key does not match this account.',
     );
   }
 
-  await registerElectronPrivateKey(jwk);
+  await registerElectronPrivateKey(envelope);
 }
 
 export async function warmSessionPrivateKeyFromSafeStorage(
@@ -222,12 +251,12 @@ export async function warmSessionPrivateKeyFromSafeStorage(
     return false;
   }
 
-  const jwk = await loadPrivateKeyJwkFromElectronSafeStorage(keyId);
-  if (!jwk) {
+  const envelope = await loadPrivateKeyJwkFromElectronSafeStorage(keyId);
+  if (!envelope) {
     return false;
   }
 
-  const material = await importUploadedPrivateKeyMaterial(jwk);
+  const material = importUploadedPrivateKeyMaterial(envelope);
   cachePrivateKeyMaterial(material);
   return true;
 }
