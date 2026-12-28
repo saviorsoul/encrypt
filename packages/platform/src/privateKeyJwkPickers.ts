@@ -1,12 +1,18 @@
-import { readPrivateKeyJwkFromText } from './privateKeyJwkText.ts';
+import { readPrivateKeyEnvelopeFromText } from './privateKeyJwkText.ts';
 
 export const FILE_SELECTION_CANCELLED = 'No private key file selected.';
 
 /** Desktop browsers without `<input type="file">` cancel need a focus fallback. */
 const FILE_PICKER_FOCUS_CANCEL_MS = 500;
 
+/**
+ * Picked private key file: an ADR 0025 envelope (v10) rather than a bare JWK.
+ *
+ * Proposal: rename to `PickedPrivateKeyFile` — the `.jwk` payload became a
+ * multi-key envelope (ADR 0025).
+ */
 export type PickedPrivateKeyJwkFile = {
-  jwk: JsonWebKey;
+  envelope: ReturnType<typeof readPrivateKeyEnvelopeFromText>;
   fileName: string;
 };
 
@@ -83,7 +89,7 @@ export function pickPrivateKeyJwkFileWithName(): Promise<PickedPrivateKeyJwkFile
       void file.text().then(
         (text) =>
           resolve({
-            jwk: readPrivateKeyJwkFromText(text),
+            envelope: readPrivateKeyEnvelopeFromText(text),
             fileName: file.name,
           }),
         reject,
@@ -113,11 +119,27 @@ export function pickPrivateKeyJwkFileWithName(): Promise<PickedPrivateKeyJwkFile
   });
 }
 
-export function pickPrivateKeyJwkFile(): Promise<JsonWebKey> {
-  return pickPrivateKeyJwkFileWithName().then((picked) => picked.jwk);
+/**
+ * Pick a private key file from the browser file input.
+ *
+ * Proposal: rename to `pickPrivateKeyEnvelopeFile` — the picked file is an
+ * ADR 0025 envelope, not a bare JWK. Name kept for call-site continuity.
+ */
+export function pickPrivateKeyJwkFile(): Promise<
+  ReturnType<typeof readPrivateKeyEnvelopeFromText>
+> {
+  return pickPrivateKeyJwkFileWithName().then((picked) => picked.envelope);
 }
 
-export async function pickPrivateKeyJwkInElectronNativeDialog(): Promise<JsonWebKey> {
+/**
+ * Pick a private key file via the Electron native dialog.
+ *
+ * Proposal: rename to `pickPrivateKeyEnvelopeInElectronNativeDialog` — see
+ * {@link pickPrivateKeyJwkFile}. Name kept for call-site continuity.
+ */
+export async function pickPrivateKeyJwkInElectronNativeDialog(): Promise<
+  ReturnType<typeof readPrivateKeyEnvelopeFromText>
+> {
   const pickPrivateKeyJwkText = (
     window as Window & {
       electron?: {
@@ -144,5 +166,5 @@ export async function pickPrivateKeyJwkInElectronNativeDialog(): Promise<JsonWeb
   if (!result.text) {
     throw new Error('Private key file was empty.');
   }
-  return readPrivateKeyJwkFromText(result.text);
+  return readPrivateKeyEnvelopeFromText(result.text);
 }

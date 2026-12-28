@@ -12,7 +12,7 @@ import {
   pickPrivateKeyJwkInElectronNativeDialog,
 } from './privateKeyJwkPickers.ts';
 import { isElectronApp } from './isElectronApp.ts';
-import { readPrivateKeyJwkFromText } from './privateKeyJwkText.ts';
+import { readPrivateKeyEnvelopeFromText } from './privateKeyJwkText.ts';
 import {
   cachePrivateKeyMaterial,
   clearSessionPrivateKeyStorage,
@@ -23,6 +23,7 @@ import {
   isPrivateKeyMismatchError,
   type UploadedPrivateKeyMaterial,
 } from '@encrypt/core/crypto/privateKeyMaterial';
+import type { PrivateKeyEnvelope } from '@encrypt/core/crypto/pq/pqKeyEnvelope';
 
 export type { PickedPrivateKeyJwkFile } from './privateKeyJwkPickers.ts';
 export {
@@ -32,17 +33,23 @@ export {
   pickPrivateKeyJwkInElectronNativeDialog,
 } from './privateKeyJwkPickers.ts';
 
-export type { ParsePrivateKeyJwkResult } from './privateKeyJwkText.ts';
+export type { ParsePrivateKeyEnvelopeResult } from './privateKeyJwkText.ts';
 export {
-  parsePrivateKeyJwkText,
-  readPrivateKeyJwkFromText,
+  parsePrivateKeyEnvelopeText,
+  readPrivateKeyEnvelopeFromText,
 } from './privateKeyJwkText.ts';
 
+/**
+ * Read + parse a private key file into an ADR 0025 envelope.
+ *
+ * Proposal: `readPrivateKeyEnvelopeFromFile` — the legacy
+ * `readPrivateKeyJwkFromFile` name described the v9 bare-JWK format.
+ */
 export async function readPrivateKeyJwkFromFile(
   file: File,
-): Promise<JsonWebKey> {
+): Promise<PrivateKeyEnvelope> {
   const text = await file.text();
-  return readPrivateKeyJwkFromText(text);
+  return readPrivateKeyEnvelopeFromText(text);
 }
 
 export function isPrivateKeyFileSelectionCancelled(error: unknown): boolean {
@@ -83,9 +90,9 @@ async function withElectronSafeStoragePrivateKey<T>(
   fn: (material: UploadedPrivateKeyMaterial) => Promise<T>,
   keyId: string,
 ): Promise<T> {
-  const storedJwk = await loadPrivateKeyJwkFromElectronSafeStorage(keyId);
-  if (storedJwk) {
-    const material = await importUploadedPrivateKeyMaterial(storedJwk);
+  const storedEnvelope = await loadPrivateKeyJwkFromElectronSafeStorage(keyId);
+  if (storedEnvelope) {
+    const material = importUploadedPrivateKeyMaterial(storedEnvelope);
     return runWithImportedPrivateKeyMaterial(material, fn);
   }
 
@@ -94,17 +101,17 @@ async function withElectronSafeStoragePrivateKey<T>(
     throw new Error(ELECTRON_STORED_KEY_UNLOCK_FAILED);
   }
 
-  const jwk = await pickPrivateKeyJwkInElectronNativeDialog();
-  await importElectronPrivateKeyForAccount(keyId, jwk);
-  const material = await importUploadedPrivateKeyMaterial(jwk);
+  const envelope = await pickPrivateKeyJwkInElectronNativeDialog();
+  await importElectronPrivateKeyForAccount(keyId, envelope);
+  const material = importUploadedPrivateKeyMaterial(envelope);
   return runWithImportedPrivateKeyMaterial(material, fn);
 }
 
 async function withWebPrivateKeyFile<T>(
   fn: (material: UploadedPrivateKeyMaterial) => Promise<T>,
 ): Promise<T> {
-  const jwk = await pickPrivateKeyJwkFile();
-  const material = await importUploadedPrivateKeyMaterial(jwk);
+  const envelope = await pickPrivateKeyJwkFile();
+  const material = importUploadedPrivateKeyMaterial(envelope);
   return runWithImportedPrivateKeyMaterial(material, fn);
 }
 
@@ -130,11 +137,11 @@ export async function withUploadedPrivateKey<T>(
 export async function importPlatformPrivateKeyFromFile(
   keyId: string,
 ): Promise<void> {
-  const jwk =
+  const envelope =
     isElectronApp() && hasPlatformSafeStorageBridge()
       ? await pickPrivateKeyJwkInElectronNativeDialog()
       : await pickPrivateKeyJwkFile();
-  await importElectronPrivateKeyForAccount(keyId, jwk);
+  await importElectronPrivateKeyForAccount(keyId, envelope);
 }
 
 export async function importElectronPrivateKeyFromFile(
