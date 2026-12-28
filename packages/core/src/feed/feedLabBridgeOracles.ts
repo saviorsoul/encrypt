@@ -1,85 +1,31 @@
-import { bytesToBase64 } from '../utils/bytes.ts';
-import { deriveEcdhSharedSecretBits } from '../crypto/manifestEncrypt.ts';
-import { importPublicKeyExtractable } from '../crypto/ecdhKeys.ts';
-import { signCanonicalBody } from '../crypto/manifestSign.ts';
 import type { UploadedPrivateKeyMaterial } from '../crypto/privateKeyMaterial.ts';
-import {
-  parseFeedLabBridgeQuickOpPayload,
-  quickOpPayloadToSignable,
-} from './feedLabBridgeQuickOp.ts';
 import type {
-  FeedLabBridgeEcdhAgreePayload,
   FeedLabBridgeEcdhAgreeResult,
-  FeedLabBridgeEcdsaSignPayload,
   FeedLabBridgeEcdsaSignResult,
   FeedLabBridgeOracleOp,
 } from './feedLabBridge.ts';
 
+/**
+ * Feed Lab bridge auth oracle — v9 ES256/ECDH path, disabled pending auth v3.
+ *
+ * ADR 0024 moved the Encrypt identity to ML-DSA-65 + ML-KEM-768; the private
+ * key envelope (ADR 0025) no longer carries a P-256 key, so the bridge's
+ * `ecdh-agree` / `ecdsa-sign` / `op-quick` operations cannot produce the
+ * ES256 signatures the API auth v2 path expects. They fail closed here until
+ * auth moves to v3 (ML-DSA — migration plan §6.5 / Phase 3).
+ *
+ * Proposal: replace with ML-DSA counterparts (`mlkem-agree` / `mldsa-sign`)
+ * when the bridge protocol is versioned up alongside auth v3.
+ */
 export async function executeFeedLabBridgeOracle(
   material: UploadedPrivateKeyMaterial,
   op: FeedLabBridgeOracleOp,
   payload: unknown,
 ): Promise<FeedLabBridgeEcdhAgreeResult | FeedLabBridgeEcdsaSignResult> {
-  switch (op) {
-    case 'ecdh-agree':
-      return executeEcdhAgree(
-        material,
-        payload as FeedLabBridgeEcdhAgreePayload,
-      );
-    case 'ecdsa-sign':
-      return executeEcdsaSign(
-        material,
-        payload as FeedLabBridgeEcdsaSignPayload,
-      );
-    case 'op-quick':
-      return executeOpQuick(material, payload);
-    default: {
-      const exhaustive: never = op;
-      throw new Error(`Unknown feed bridge oracle: ${exhaustive}`);
-    }
-  }
-}
-
-async function executeEcdhAgree(
-  material: UploadedPrivateKeyMaterial,
-  payload: FeedLabBridgeEcdhAgreePayload,
-): Promise<FeedLabBridgeEcdhAgreeResult> {
-  const peerPublic = await importPublicKeyExtractable(payload.peerPublicJwk);
-  const sharedSecret = await deriveEcdhSharedSecretBits(
-    peerPublic,
-    material.ecdhPrivateKey,
+  void payload;
+  throw new Error(
+    `Feed bridge oracle "${op}" for identity ${material.keyId} is disabled: ` +
+      'the v10 identity (ML-DSA-65 + ML-KEM-768) has no P-256 key for API ' +
+      'auth v2. Pending auth v3 (migration plan Phase 3).',
   );
-  return { sharedSecret: bytesToBase64(new Uint8Array(sharedSecret)) };
-}
-
-async function executeEcdsaSign(
-  material: UploadedPrivateKeyMaterial,
-  payload: FeedLabBridgeEcdsaSignPayload,
-): Promise<FeedLabBridgeEcdsaSignResult> {
-  const signature = await signCanonicalBody(
-    material.ecdsaSignPrivateKey,
-    payload.signable,
-  );
-  return { signature };
-}
-
-async function executeOpQuick(
-  material: UploadedPrivateKeyMaterial,
-  payload: unknown,
-): Promise<FeedLabBridgeEcdsaSignResult> {
-  const parsed = parseFeedLabBridgeQuickOpPayload(payload);
-  if (!parsed) {
-    throw new Error('Invalid op-quick payload.');
-  }
-  if (parsed.auth.keyId !== material.keyId) {
-    throw new Error(
-      'op-quick keyId does not match the paired Encrypt identity.',
-    );
-  }
-
-  const signature = await signCanonicalBody(
-    material.ecdsaSignPrivateKey,
-    quickOpPayloadToSignable(parsed),
-  );
-  return { signature };
 }
