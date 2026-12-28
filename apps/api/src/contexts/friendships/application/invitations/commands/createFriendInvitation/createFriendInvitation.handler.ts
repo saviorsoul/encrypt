@@ -4,7 +4,7 @@ import { friendInvitationRepository } from '@/contexts/friendships/infrastructur
 
 export type CreateFriendInvitationCommand = {
   inviterKeyId: string;
-  inviterPublicKey: { x: string; y: string };
+  inviterPublicKey: string;
 };
 
 export async function handleCreateFriendInvitation(

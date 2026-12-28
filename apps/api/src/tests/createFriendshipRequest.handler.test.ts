@@ -44,7 +44,7 @@ vi.mock(
 describe('handleCreateFriendshipRequest', () => {
   const command = {
     requesterKeyId: 'requester-key',
-    requesterPublicKey: { x: '1', y: '2' },
+    requesterPublicKey: 'requester-public-key',
     targetKeyId: 'target-key',
     invitationToken: 'token-1',
   };

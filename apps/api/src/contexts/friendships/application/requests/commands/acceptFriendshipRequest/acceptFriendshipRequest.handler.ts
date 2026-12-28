@@ -8,7 +8,7 @@ import { friendshipRepository } from '@/contexts/friendships/infrastructure/pris
 export type AcceptFriendshipRequestCommand = {
   requesterKeyId: string;
   targetKeyId: string;
-  targetPublicKey: { x: string; y: string };
+  targetPublicKey: string;
 };
 
 export async function handleAcceptFriendshipRequest(

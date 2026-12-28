@@ -15,8 +15,6 @@ import {
 import {
   EC_P256_COORD_BASE64URL_LENGTH,
   EC_P256_COORD_BASE64URL_PATTERN,
-  EC_P256_COORDS_WIRE_TEXT_LENGTH,
-  EC_P256_COORDS_WIRE_TEXT_PATTERN,
 } from '@encrypt/core/crypto/ecPublicKey';
 import { ML_DSA_KEY_ID_BASE64URL_LENGTH } from '@encrypt/core/crypto/pq/pqIdentity';
 import {
@@ -24,10 +22,6 @@ import {
   ML_DSA_65_SIGNATURE_MAX_BYTES,
 } from '@encrypt/core/crypto/pq/pqMlDsa';
 import { ML_KEM_768_CIPHERTEXT_BYTES } from '@encrypt/core/crypto/pq/pqMlKem';
-import {
-  ES256_SIGNATURE_BASE64_LENGTH,
-  ES256_SIGNATURE_BASE64_PATTERN,
-} from '@encrypt/core/constants/es256';
 import {
   DEFAULT_INBOX_LIMIT,
   MAX_BASE64_FIELD_LENGTH,
@@ -76,14 +70,6 @@ export const ML_KEM_CIPHERTEXT_BASE64_PATTERN = `^[A-Za-z0-9+/]{${
   ML_KEM_CIPHERTEXT_BASE64_LENGTH - 1
 }}=$`;
 
-/** `X-Public-Key` header: fixed-width P-256 `x;y` coordinates. */
-export const authPublicKeyWireProperty = {
-  type: 'string',
-  minLength: EC_P256_COORDS_WIRE_TEXT_LENGTH,
-  maxLength: EC_P256_COORDS_WIRE_TEXT_LENGTH,
-  pattern: EC_P256_COORDS_WIRE_TEXT_PATTERN,
-} as const;
-
 export const authNonceWireProperty = {
   type: 'string',
   minLength: AUTH_NONCE_WIRE_LENGTH,
@@ -101,14 +87,6 @@ export const keyIdProperty = {
   minLength: ML_DSA_KEY_ID_BASE64URL_LENGTH,
   maxLength: ML_DSA_KEY_ID_BASE64URL_LENGTH,
   pattern: '^[A-Za-z0-9_-]+$',
-} as const;
-
-/** ES256 (ECDSA P-256 / SHA-256) signature as standard base64 IEEE P1363 (r || s). */
-export const es256SignatureProperty = {
-  type: 'string',
-  minLength: ES256_SIGNATURE_BASE64_LENGTH,
-  maxLength: ES256_SIGNATURE_BASE64_LENGTH,
-  pattern: ES256_SIGNATURE_BASE64_PATTERN,
 } as const;
 
 /** ML-DSA-65 public key as standard base64 (fixed width, FIPS 204). */
@@ -144,10 +122,10 @@ export const authHeadersWireSchema = {
   required: ['keyId', 'publicKey', 'timeSlot', 'nonce', 'signature'],
   properties: {
     keyId: keyIdProperty,
-    publicKey: authPublicKeyWireProperty,
+    publicKey: mlDsaPublicKeyProperty,
     timeSlot: { type: 'integer', minimum: 0 },
     nonce: authNonceWireProperty,
-    signature: es256SignatureProperty,
+    signature: mlDsaSignatureProperty,
   },
 } as const;
 
