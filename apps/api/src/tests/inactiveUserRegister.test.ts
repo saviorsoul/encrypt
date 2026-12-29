@@ -23,17 +23,22 @@ describe('userRepository inactive accounts', () => {
     vi.clearAllMocks();
   });
 
-  it('does not return public keys for inactive users', async () => {
+  it('does not return key records for inactive users', async () => {
     prismaMocks.user.findMany.mockResolvedValue([]);
 
-    const result = await userRepository.findPublicKeysByKeyIds([
+    const result = await userRepository.findKeyRecordsByKeyIds([
       'inactive-key',
     ]);
 
     expect(result.size).toBe(0);
     expect(prismaMocks.user.findMany).toHaveBeenCalledWith({
       where: { keyId: { in: ['inactive-key'] }, status: USER_STATUS_ACTIVE },
-      select: { keyId: true, mlDsaPublicKey: true },
+      select: {
+        keyId: true,
+        mlDsaPublicKey: true,
+        mlKemPublicKey: true,
+        bindingCredential: true,
+      },
     });
   });
 

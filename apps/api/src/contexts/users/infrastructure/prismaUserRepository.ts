@@ -1,7 +1,10 @@
 import { prisma, type PrismaTx } from '@/lib/prisma.js';
 import { forbidden } from '@/lib/httpError.js';
 import type { UserRepository } from '@/contexts/users/domain/ports/UserRepository.js';
-import type { RegisterKeysInput } from '@/contexts/users/domain/types.js';
+import type {
+  RegisterKeysInput,
+  UserKeyRecord,
+} from '@/contexts/users/domain/types.js';
 import {
   USER_STATUS_ACTIVE,
   USER_STATUS_INACTIVE,
@@ -57,17 +60,33 @@ export const userRepository: UserRepository = {
     return new Map(rows.map((row) => [row.keyId, row.status]));
   },
 
-  async findPublicKeysByKeyIds(keyIds: string[]): Promise<Map<string, string>> {
+  async findKeyRecordsByKeyIds(
+    keyIds: string[],
+  ): Promise<Map<string, UserKeyRecord>> {
     if (keyIds.length === 0) {
       return new Map();
     }
 
     const rows = await prisma.user.findMany({
       where: { keyId: { in: keyIds }, status: USER_STATUS_ACTIVE },
-      select: { keyId: true, mlDsaPublicKey: true },
+      select: {
+        keyId: true,
+        mlDsaPublicKey: true,
+        mlKemPublicKey: true,
+        bindingCredential: true,
+      },
     });
 
-    return new Map(rows.map((row) => [row.keyId, row.mlDsaPublicKey]));
+    return new Map(
+      rows.map((row) => [
+        row.keyId,
+        {
+          mlDsaPublicKey: row.mlDsaPublicKey,
+          mlKemPublicKey: row.mlKemPublicKey,
+          bindingCredential: row.bindingCredential,
+        },
+      ]),
+    );
   },
 
   async exists(keyId: string): Promise<boolean> {

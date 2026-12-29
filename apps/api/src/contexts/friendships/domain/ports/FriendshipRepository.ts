@@ -1,4 +1,5 @@
 import type { FriendshipMuteScope } from '@/contexts/friendships/domain/constants.js';
+import type { UserKeyRecord } from '@/contexts/users/domain/types.js';
 import type { PrismaTx } from '@/lib/prisma.js';
 
 export type FriendshipRequestRecord = {
@@ -19,23 +20,20 @@ export type SerializedFriendshipRequest = Omit<
   updatedAt: string;
 };
 
-export type FriendshipWithPublicKey = {
+export type FriendshipWithKeys = {
   friendKeyId: string;
-  publicKey: string;
   createdAt: Date;
   invitationToken: string | null;
   messageHistorySharedAt: Date | null;
   messagesMuted: boolean;
   sharesMuted: boolean;
-};
+} & UserKeyRecord;
 
 export interface FriendshipRepository {
   hasFriends(ownerKeyId: string): Promise<boolean>;
   areFriends(keyIdA: string, keyIdB: string): Promise<boolean>;
   areMutualFriends(keyIdA: string, keyIdB: string): Promise<boolean>;
-  listFriendshipsWithPublicKeys(
-    ownerKeyId: string,
-  ): Promise<FriendshipWithPublicKey[]>;
+  listFriendshipsWithKeys(ownerKeyId: string): Promise<FriendshipWithKeys[]>;
   listFriendKeyIds(ownerKeyId: string): Promise<Set<string>>;
   findFriendshipRequest(
     requesterKeyId: string,

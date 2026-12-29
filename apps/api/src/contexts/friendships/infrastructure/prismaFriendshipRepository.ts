@@ -11,7 +11,7 @@ import {
 import type {
   FriendshipRepository,
   FriendshipRequestRecord,
-  FriendshipWithPublicKey,
+  FriendshipWithKeys,
   SerializedFriendshipRequest,
 } from '@/contexts/friendships/domain/ports/FriendshipRepository.js';
 
@@ -156,9 +156,9 @@ export const friendshipRepository: FriendshipRepository = {
     return forward && reverse;
   },
 
-  async listFriendshipsWithPublicKeys(
+  async listFriendshipsWithKeys(
     ownerKeyId: string,
-  ): Promise<FriendshipWithPublicKey[]> {
+  ): Promise<FriendshipWithKeys[]> {
     const friendships = await prisma.userFriendship.findMany({
       where: { ownerKeyId },
       select: {
@@ -176,20 +176,20 @@ export const friendshipRepository: FriendshipRepository = {
     }
 
     const friendKeyIds = friendships.map((row) => row.friendKeyId);
-    const publicKeyByKeyId =
-      await userRepository.findPublicKeysByKeyIds(friendKeyIds);
+    const friendKeys =
+      await userRepository.findKeyRecordsByKeyIds(friendKeyIds);
 
-    const result: FriendshipWithPublicKey[] = [];
+    const result: FriendshipWithKeys[] = [];
 
     for (const friendship of friendships) {
-      const publicKey = publicKeyByKeyId.get(friendship.friendKeyId);
-      if (!publicKey) {
+      const keyRecord = friendKeys.get(friendship.friendKeyId);
+      if (!keyRecord) {
         continue;
       }
 
       result.push({
         friendKeyId: friendship.friendKeyId,
-        publicKey,
+        ...keyRecord,
         createdAt: friendship.createdAt,
         invitationToken: friendship.invitationToken,
         messageHistorySharedAt: friendship.messageHistorySharedAt,
