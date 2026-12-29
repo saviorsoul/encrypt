@@ -9,12 +9,20 @@ import {
   isShareDelivery,
   manifestShareSignableBodyForSigning,
   parseManifestShareCorePayload,
+  verifyManifestShareSignature,
 } from '../crypto/manifestShare.ts';
-import { resolveParentMessageAccessFromFeed } from './access.ts';
-import { getManifestEntryOrThrow } from './access.ts';
+import {
+  getManifestEntryOrThrow,
+  resolveParentMessageAccessFromFeed,
+} from './access.ts';
 import type { KeyManifestLookup, ParentMessageAccess } from './access.ts';
-import type { KeyManifestRecipientPayload } from '../types/manifest.ts';
-import type { ManifestRecipientKeys } from '../types/manifest.ts';
+import type {
+  KeyManifestRecipientPayload,
+  ManifestPayload,
+  ManifestRecipientKeys,
+  ManifestSenderIdentity,
+} from '../types/manifest.ts';
+import type { ManifestShareSignableBody } from '../types/manifestShare.ts';
 import type { CommentPayload } from '../types/comment.ts';
 import {
   assembleStoredMessagePayloadFromEntry,
@@ -29,12 +37,9 @@ import {
   buildManifestAssembly,
   derivePerRecipientKek,
   encryptManifestWithPerRecipientKek,
-  exportCryptoKeyAsJwk,
   generateManifestDek,
-  generateManifestEphemeralAgreementKeyPair,
   recipientsIncludingSender,
 } from '../crypto/manifestEncrypt.ts';
-import { importPublicKeyExtractable } from '../crypto/ecdhKeys.ts';
 import {
   manifestSignableBodyForSigning,
   verifyManifestSignature,
@@ -44,11 +49,15 @@ import {
   MANIFEST_SHARE_VERSION,
   MANIFEST_SHARE_WRAP,
 } from '../constants/manifestShare.ts';
-import type { ManifestPayload } from '../types/manifest.ts';
+import {
+  mlDsaPublicKeyFromBase64,
+  mlDsaPublicKeyToBase64,
+} from '../crypto/pq/pqMlDsa.ts';
+import { mlDsaPublicKeyKeyId } from '../crypto/pq/pqIdentity.ts';
+import { mlKemPublicKeyFromBase64 } from '../crypto/pq/pqMlKem.ts';
 import type { StoredComment, StoredFeedDelivery } from './types.ts';
 import { base64ToBytes } from '../utils/bytes.ts';
 import { parseBaseJsonObjectOrThrow } from '../utils/validateBaseJsonText.ts';
-import { verifyManifestShareSignature } from '../crypto/manifestShare.ts';
 
 export type FeedLabBridgeManifestLookupWire = Record<
   string,
@@ -57,11 +66,17 @@ export type FeedLabBridgeManifestLookupWire = Record<
 
 export type FeedLabBridgeRecipientWire = {
   keyId: string;
-  publicJwk: JsonWebKey;
+  /** ML-KEM-768 public key (standard Base64). */
+  mlKemPublicKey: string;
 };
 
+/**
+ * Oracle callbacks backed by the Encrypt app: ML-KEM decapsulation (the
+ * recipient's private key never crosses the bridge) and ML-DSA canonical-body
+ * signing. Symmetric crypto stays in feed-lab.
+ */
 export type BridgeOracleCallbacks = {
-  agreeSharedSecret: (peerPublicJwk: JsonWebKey) => Promise<ArrayBuffer>;
+  decapsulateSharedSecret: (kemCiphertext: string) => Promise<Uint8Array>;
   signCanonical: (signable: Record<string, unknown>) => Promise<string>;
 };
 
@@ -86,17 +101,13 @@ async function resolveManifestEntry(
   return entry ?? null;
 }
 
-async function wireRecipientsToKeys(
+function wireRecipientsToKeys(
   recipients: FeedLabBridgeRecipientWire[],
-): Promise<ManifestRecipientKeys[]> {
-  const keys: ManifestRecipientKeys[] = [];
-  for (const recipient of recipients) {
-    keys.push({
-      keyId: recipient.keyId,
-      publicKey: await importPublicKeyExtractable(recipient.publicJwk),
-    });
-  }
-  return keys;
+): ManifestRecipientKeys[] {
+  return recipients.map((recipient) => ({
+    keyId: recipient.keyId,
+    mlKemPublicKey: mlKemPublicKeyFromBase64(recipient.mlKemPublicKey),
+  }));
 }
 
 function parseCommentHkdfSalt(saltBase64: string): Uint8Array<ArrayBuffer> {
@@ -104,22 +115,34 @@ function parseCommentHkdfSalt(saltBase64: string): Uint8Array<ArrayBuffer> {
   return salt;
 }
 
-async function decryptDekWithAgree(
-  entry: KeyManifestRecipientPayload,
-  senderAgreementEphemeralPublicJwk: JsonWebKey,
-  agree: BridgeOracleCallbacks['agreeSharedSecret'],
-): Promise<ArrayBuffer> {
-  const sharedSecret = await agree(senderAgreementEphemeralPublicJwk);
-  return unwrapRawDekFromManifestEntryWithSharedSecret(entry, sharedSecret);
+/**
+ * ADR 0027 binding: the wrapping party's keyId, recomputed from the signed
+ * core — never from shard material.
+ */
+function keyIdFromMlDsaPublicKeyBase64(publicKeyBase64: string): string {
+  return mlDsaPublicKeyKeyId(mlDsaPublicKeyFromBase64(publicKeyBase64));
 }
 
-async function decryptParentMessageDekFromDeliveryWithAgree(
+async function decryptDekWithDecapsulate(
+  entry: KeyManifestRecipientPayload,
+  wrappingKeyId: string,
+  decapsulate: BridgeOracleCallbacks['decapsulateSharedSecret'],
+): Promise<ArrayBuffer> {
+  const sharedSecret = await decapsulate(entry.kemCiphertext);
+  return unwrapRawDekFromManifestEntryWithSharedSecret(
+    entry,
+    sharedSecret,
+    wrappingKeyId,
+  );
+}
+
+async function decryptParentMessageDekFromDeliveryWithDecapsulate(
   parentMessageId: string,
   parentCorePayloadJson: string,
   deliveryMessageId: string,
   deliveryCorePayloadJson: string,
   recipientKeyId: string,
-  agree: BridgeOracleCallbacks['agreeSharedSecret'],
+  decapsulate: BridgeOracleCallbacks['decapsulateSharedSecret'],
   getManifestEntry: KeyManifestLookup,
 ): Promise<ArrayBuffer> {
   if (deliveryMessageId === parentMessageId) {
@@ -129,7 +152,12 @@ async function decryptParentMessageDekFromDeliveryWithAgree(
       recipientKeyId,
     );
     const core = parseManifestCorePayload(parentCorePayloadJson);
-    return decryptDekWithAgree(entry, core.ephemeralPublicKey, agree);
+    // Parent shards bind to the message sender's keyId (signed core).
+    return decryptDekWithDecapsulate(
+      entry,
+      keyIdFromMlDsaPublicKeyBase64(core.senderMlDsaPublicKey),
+      decapsulate,
+    );
   }
 
   const shareCore = parseManifestShareCorePayload(deliveryCorePayloadJson);
@@ -142,30 +170,35 @@ async function decryptParentMessageDekFromDeliveryWithAgree(
     deliveryMessageId,
     recipientKeyId,
   );
-  return decryptDekWithAgree(entry, shareCore.ephemeralPublicKey, agree);
+  // Share shards bind to the sharer's keyId (signed share core).
+  return decryptDekWithDecapsulate(
+    entry,
+    keyIdFromMlDsaPublicKeyBase64(shareCore.sharerMlDsaPublicKey),
+    decapsulate,
+  );
 }
 
-async function decryptParentMessageDekFromAccessWithAgree(
+async function decryptParentMessageDekFromAccessWithDecapsulate(
   access: ParentMessageAccess,
   recipientKeyId: string,
-  agree: BridgeOracleCallbacks['agreeSharedSecret'],
+  decapsulate: BridgeOracleCallbacks['decapsulateSharedSecret'],
   getManifestEntry: KeyManifestLookup,
 ): Promise<ArrayBuffer> {
-  return decryptParentMessageDekFromDeliveryWithAgree(
+  return decryptParentMessageDekFromDeliveryWithDecapsulate(
     access.parentMessageId,
     access.parentCorePayloadJson,
     access.deliveryMessageId,
     access.deliveryCorePayloadJson,
     recipientKeyId,
-    agree,
+    decapsulate,
     getManifestEntry,
   );
 }
 
-async function decryptWithManifestWithAgree(
+async function decryptWithManifestWithDecapsulate(
   payloadJson: string,
   recipientKeyId: string,
-  agree: BridgeOracleCallbacks['agreeSharedSecret'],
+  decapsulate: BridgeOracleCallbacks['decapsulateSharedSecret'],
 ): Promise<string> {
   const payload = JSON.parse(payloadJson) as ManifestPayload;
   await verifyManifestSignature(payload);
@@ -174,22 +207,22 @@ async function decryptWithManifestWithAgree(
     throw new Error('No matching manifest entry or wrong private key.');
   }
   const encryptedContent = parseEncryptedContentFromPayload(payload);
-  const rawDek = await decryptDekWithAgree(
+  const rawDek = await decryptDekWithDecapsulate(
     entry,
-    payload.ephemeralPublicKey,
-    agree,
+    keyIdFromMlDsaPublicKeyBase64(payload.senderMlDsaPublicKey),
+    decapsulate,
   );
   const dek = await importManifestDek(rawDek);
   return aesGcmDecryptManifestBody(dek, encryptedContent);
 }
 
-async function decryptSharedStoredMessageWithAgree(
+async function decryptSharedStoredMessageWithDecapsulate(
   shareId: string,
   parentMessageId: string,
   shareCorePayloadJson: string,
   parentCorePayloadJson: string,
   recipientKeyId: string,
-  agree: BridgeOracleCallbacks['agreeSharedSecret'],
+  decapsulate: BridgeOracleCallbacks['decapsulateSharedSecret'],
   getManifestEntry: KeyManifestLookup,
 ): Promise<string> {
   const shareCore = parseManifestShareCorePayload(shareCorePayloadJson);
@@ -201,13 +234,13 @@ async function decryptSharedStoredMessageWithAgree(
     throw new Error('Share delivery does not match the parent message.');
   }
 
-  const rawDek = await decryptParentMessageDekFromDeliveryWithAgree(
+  const rawDek = await decryptParentMessageDekFromDeliveryWithDecapsulate(
     parentMessageId,
     parentCorePayloadJson,
     shareId,
     shareCorePayloadJson,
     recipientKeyId,
-    agree,
+    decapsulate,
     getManifestEntry,
   );
   const dek = await importManifestDek(rawDek);
@@ -220,17 +253,13 @@ async function decryptSharedStoredMessageWithAgree(
 async function encryptWithManifestWithSign(
   plaintext: string,
   recipients: ManifestRecipientKeys[],
-  senderPublicKey: CryptoKey,
+  sender: ManifestSenderIdentity,
   signCanonical: BridgeOracleCallbacks['signCanonical'],
 ): Promise<string> {
-  const allRecipients = await recipientsIncludingSender(
-    recipients,
-    senderPublicKey,
-  );
-  const ephemeralKeyPair = await generateManifestEphemeralAgreementKeyPair();
+  const allRecipients = await recipientsIncludingSender(recipients, sender);
   const recipientsWithKek = await derivePerRecipientKek(
     allRecipients,
-    ephemeralKeyPair.privateKey,
+    sender.keyId,
   );
   const dekMaterial = await generateManifestDek();
   const encryptedContent = await aesGcmEncryptManifestBody(
@@ -242,8 +271,7 @@ async function encryptWithManifestWithSign(
     dekMaterial,
   );
   const assembly = await buildManifestAssembly(
-    senderPublicKey,
-    ephemeralKeyPair.publicKey,
+    sender.mlDsaPublicKey,
     encryptedContent,
     keyManifest,
   );
@@ -255,8 +283,7 @@ async function encryptWithManifestWithSign(
 
 async function buildManifestShareWithAccessAndBridge(
   access: ParentMessageAccess,
-  sharerKeyId: string,
-  sharerPublicKey: CryptoKey,
+  sharer: ManifestSenderIdentity,
   newRecipients: ManifestRecipientKeys[],
   getManifestEntry: KeyManifestLookup,
   oracle: BridgeOracleCallbacks,
@@ -264,38 +291,28 @@ async function buildManifestShareWithAccessAndBridge(
   const parentCore = parseManifestCorePayload(access.parentCorePayloadJson);
   await verifyManifestSignature(parentCore);
 
-  const rawDek = await decryptParentMessageDekFromAccessWithAgree(
+  const rawDek = await decryptParentMessageDekFromAccessWithDecapsulate(
     access,
-    sharerKeyId,
-    oracle.agreeSharedSecret,
+    sharer.keyId,
+    oracle.decapsulateSharedSecret,
     getManifestEntry,
   );
 
-  const allRecipients = await recipientsIncludingSender(
-    newRecipients,
-    sharerPublicKey,
-  );
-  const ephemeralKeyPair = await generateManifestEphemeralAgreementKeyPair();
+  const allRecipients = await recipientsIncludingSender(newRecipients, sharer);
   const recipientsWithKek = await derivePerRecipientKek(
     allRecipients,
-    ephemeralKeyPair.privateKey,
+    sharer.keyId,
   );
   const keyManifest = await encryptManifestWithPerRecipientKek(
     recipientsWithKek,
     { rawDek },
   );
 
-  const sharerPublicJwk = await exportCryptoKeyAsJwk(sharerPublicKey);
-  const ephemeralPublicKey = await exportCryptoKeyAsJwk(
-    ephemeralKeyPair.publicKey,
-  );
-
-  const signableBody = {
+  const signableBody: ManifestShareSignableBody = {
     version: MANIFEST_SHARE_VERSION,
     wrap: MANIFEST_SHARE_WRAP,
     parentMessageId: access.parentMessageId,
-    sharerPublicJwk,
-    ephemeralPublicKey,
+    sharerMlDsaPublicKey: mlDsaPublicKeyToBase64(sharer.mlDsaPublicKey),
   };
 
   const sharerSignature = await oracle.signCanonical(
@@ -315,23 +332,23 @@ async function encryptCommentWithMessageKeyAndBridge(
   messageId: string,
   access: ParentMessageAccess,
   recipientKeyId: string,
-  senderPublicKey: CryptoKey,
+  sender: ManifestSenderIdentity,
   getManifestEntry: KeyManifestLookup,
   oracle: BridgeOracleCallbacks,
 ): Promise<string> {
-  const rawDek = await decryptParentMessageDekFromAccessWithAgree(
+  const rawDek = await decryptParentMessageDekFromAccessWithDecapsulate(
     access,
     recipientKeyId,
-    oracle.agreeSharedSecret,
+    oracle.decapsulateSharedSecret,
     getManifestEntry,
   );
 
   const hkdfSalt = generateCommentHkdfSalt();
   const commentKey = await deriveCommentKeyFromDek(rawDek, hkdfSalt);
   const encryptedContent = await encryptCommentBody(commentKey, commentText);
-  const signableBody = await buildCommentSignableBody({
+  const signableBody = buildCommentSignableBody({
     messageId,
-    senderPublicKey,
+    senderPublicKey: sender.mlDsaPublicKey,
     hkdfSalt,
     encryptedContent,
   });
@@ -379,14 +396,14 @@ export type FeedLabBridgeDecryptCommentsPayload = {
 
 export async function bridgeEncryptMessage(
   oracle: BridgeOracleCallbacks,
-  senderPublicKey: CryptoKey,
+  sender: ManifestSenderIdentity,
   payload: FeedLabBridgeEncryptMessagePayload,
 ): Promise<{ body: Record<string, unknown> }> {
-  const recipients = await wireRecipientsToKeys(payload.recipients);
+  const recipients = wireRecipientsToKeys(payload.recipients);
   const wireJson = await encryptWithManifestWithSign(
     payload.plaintext,
     recipients,
-    senderPublicKey,
+    sender,
     oracle.signCanonical,
   );
   return { body: JSON.parse(wireJson) as Record<string, unknown> };
@@ -394,16 +411,14 @@ export async function bridgeEncryptMessage(
 
 export async function bridgeEncryptShare(
   oracle: BridgeOracleCallbacks,
-  sharerKeyId: string,
-  sharerPublicKey: CryptoKey,
+  sharer: ManifestSenderIdentity,
   payload: FeedLabBridgeEncryptSharePayload,
 ): Promise<{ shareCoreJson: string; keyManifest: Record<string, unknown> }> {
   const manifestLookup = buildManifestLookupFromWire(payload.manifestEntries);
-  const recipients = await wireRecipientsToKeys(payload.recipients);
+  const recipients = wireRecipientsToKeys(payload.recipients);
   return buildManifestShareWithAccessAndBridge(
     payload.access,
-    sharerKeyId,
-    sharerPublicKey,
+    sharer,
     recipients,
     manifestLookup,
     oracle,
@@ -413,7 +428,7 @@ export async function bridgeEncryptShare(
 export async function bridgeEncryptComment(
   oracle: BridgeOracleCallbacks,
   recipientKeyId: string,
-  senderPublicKey: CryptoKey,
+  sender: ManifestSenderIdentity,
   payload: FeedLabBridgeEncryptCommentPayload,
 ): Promise<{ payload: Record<string, unknown> }> {
   const manifestLookup = buildManifestLookupFromWire(payload.manifestEntries);
@@ -422,7 +437,7 @@ export async function bridgeEncryptComment(
     payload.messageId,
     payload.access,
     recipientKeyId,
-    senderPublicKey,
+    sender,
     manifestLookup,
     oracle,
   );
@@ -463,21 +478,21 @@ export async function bridgeDecryptMessage(
         recipientKeyId,
         entry,
       );
-      const plaintext = await decryptWithManifestWithAgree(
+      const plaintext = await decryptWithManifestWithDecapsulate(
         assembled,
         recipientKeyId,
-        oracle.agreeSharedSecret,
+        oracle.decapsulateSharedSecret,
       );
       return { plaintext };
     }
 
-    const plaintext = await decryptSharedStoredMessageWithAgree(
+    const plaintext = await decryptSharedStoredMessageWithDecapsulate(
       access.deliveryMessageId,
       access.parentMessageId,
       access.deliveryCorePayloadJson,
       access.parentCorePayloadJson,
       recipientKeyId,
-      oracle.agreeSharedSecret,
+      oracle.decapsulateSharedSecret,
       manifestLookup,
     );
     return { plaintext };
@@ -490,13 +505,13 @@ export async function bridgeDecryptMessage(
     throw new Error('Parent message not found in inbox cache.');
   }
 
-  const plaintext = await decryptSharedStoredMessageWithAgree(
+  const plaintext = await decryptSharedStoredMessageWithDecapsulate(
     delivery.id,
     delivery.messageId,
     delivery.payload,
     parent.payload,
     recipientKeyId,
-    oracle.agreeSharedSecret,
+    oracle.decapsulateSharedSecret,
     manifestLookup,
   );
   return { plaintext };
@@ -529,10 +544,10 @@ export async function bridgeDecryptComment(
     throw new Error('Cannot decrypt comment — no message access.');
   }
 
-  const rawDek = await decryptParentMessageDekFromAccessWithAgree(
+  const rawDek = await decryptParentMessageDekFromAccessWithDecapsulate(
     access,
     recipientKeyId,
-    oracle.agreeSharedSecret,
+    oracle.decapsulateSharedSecret,
     manifestLookup,
   );
   const commentKey = await deriveCommentKeyFromDek(
@@ -572,21 +587,20 @@ export async function bridgeDecryptComments(
 
 export function createBridgeOracleFromRequest(
   requestOracle: <T>(
-    op: 'ecdh-agree' | 'ecdsa-sign',
+    op: 'mlkem-decapsulate' | 'mldsa-sign',
     payload: unknown,
   ) => Promise<T>,
 ): BridgeOracleCallbacks {
   return {
-    async agreeSharedSecret(peerPublicJwk) {
+    async decapsulateSharedSecret(kemCiphertext) {
       const result = await requestOracle<{ sharedSecret: string }>(
-        'ecdh-agree',
-        { peerPublicJwk },
+        'mlkem-decapsulate',
+        { kemCiphertext },
       );
-      const bytes = base64ToBytes(result.sharedSecret);
-      return new Uint8Array(bytes).buffer;
+      return base64ToBytes(result.sharedSecret);
     },
     async signCanonical(signable) {
-      const result = await requestOracle<{ signature: string }>('ecdsa-sign', {
+      const result = await requestOracle<{ signature: string }>('mldsa-sign', {
         signable,
       });
       return result.signature;

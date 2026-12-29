@@ -20,8 +20,8 @@ Loopback HTTP was rejected in ADR 0015 for the extension MVP. Feed-lab uses a **
 
 | URL | Purpose |
 | --- | ------- |
-| `encrypt://feed-pair?origin=…&session=…&callback=…&bridgeSessionKeyId=…&bridgeSessionPublicJwk=…` | Pair browser origin with system app session |
-| `encrypt://feed-op?session=…&requestId=…&op=…&payload=…&bridgeSessionKeyId=…&bridgeSessionPublicJwk=…` | Request a signing/ECDH oracle (`payload` = base64url JSON) |
+| `encrypt://feed-pair?origin=…&session=…&callback=…&bridgeSessionKeyId=…&bridgeSessionMlKemPublicKey=…` | Pair browser origin with system app session |
+| `encrypt://feed-op?session=…&requestId=…&op=…&payload=…&bridgeSessionKeyId=…&bridgeSessionMlKemPublicKey=…` | Request a signing/decapsulation oracle (`payload` = base64url JSON) |
 
 Parsing lives in [`apps/encrypt/desktop/electron/deepLinks.js`](../../apps/encrypt/desktop/electron/deepLinks.js) and shared helpers in [`packages/core/src/feed/feedLabBridge.ts`](../../packages/core/src/feed/feedLabBridge.ts).
 
@@ -37,7 +37,7 @@ https://feed.example.com/#/bridge-callback?requestId=…&record=…
 
 ### 3. Nonce ownership
 
-feed-lab retains challenge fetch, `X-Next-Nonce` capture, and per-`keyId` mutex. The system app receives a canonical `signable` object via `ecdsa-sign` and returns only the signature.
+feed-lab retains challenge fetch, `X-Next-Nonce` capture, and per-`keyId` mutex. The system app receives a canonical `signable` object via `mldsa-sign` and returns only the signature.
 
 ### 4. Thin oracles in the system app; symmetric crypto in feed-lab
 
@@ -45,14 +45,14 @@ The Encrypt app exposes two oracles only:
 
 | Op | System app | feed-lab |
 | --- | --- | --- |
-| `ecdh-agree` | Derive ECDH shared secret with paired private key | Uses secret to unwrap manifest DEKs and decrypt locally |
-| `ecdsa-sign` | Sign canonical body with paired private key | Builds manifests/comments locally; verifies decrypt paths locally |
+| `mlkem-decapsulate` | Decapsulate a shard's ML-KEM ciphertext with the paired KEM private key | Uses the shared secret to unwrap manifest DEKs and decrypt locally |
+| `mldsa-sign` | Sign canonical body with the paired ML-DSA private key | Builds manifests/shares/comments locally; verifies decrypt paths locally |
 
-Oracle results are encrypted to a per-tab **bridge session** public key (ECDH + AES-GCM ephemeral envelope) before crossing the callback URL / `localStorage`.
+Oracle results are encrypted to a per-tab **bridge session** public key (ML-KEM encapsulation + AES-GCM envelope; HKDF `info` context-bound per [ADR 0027](./0027-hkdf-context-binding-for-ml-kem-kek-derivation.md)) before crossing the callback URL / `localStorage`.
 
 ### 5. Bridge session key lifecycle
 
-- feed-lab generates a per-tab **non-extractable** ECDH keypair in memory when pairing starts (ADR 0002 pattern: brief JWK import, then discard bytes).
+- feed-lab generates a per-tab **ML-KEM-768** keypair in memory when pairing starts (raw key bytes, in memory only — never serialized; the ADR 0002 non-extractable-CryptoKey pattern has no noble PQ-key equivalent).
 - The bridge session **private key is never written** to `sessionStorage`, `localStorage`, or IndexedDB.
 - Pairing metadata (Encrypt app `sessionId`, `keyId`, bridge session public key) is held **in memory only**, bound to the same bridge session private key established during `feed-pair`.
 - Losing the in-memory bridge private key (page refresh, tab close, disconnect) **ends the session**; the user must run `feed-pair` again. Pairing metadata is not silently updated for a new bridge key.
@@ -61,7 +61,7 @@ Oracle results are encrypted to a per-tab **bridge session** public key (ECDH + 
 
 ### 6. User confirmation
 
-Every `feed-op` shows an in-app confirmation dialog before crypto runs (mirrors feed-lab `SignNetworkRequestProvider`), **except** validated `op-quick` (`api-auth-get`) requests, which may run without a dialog after `feed-pair` ([ADR 0019](./0019-feed-lab-bridge-selective-confirmation.md)); `ecdsa-sign`, `ecdh-agree`, and invalid quick payloads still confirm. `feed-pair` shows an origin approval dialog once per pairing.
+Every `feed-op` shows an in-app confirmation dialog before crypto runs (mirrors feed-lab `SignNetworkRequestProvider`), **except** validated `op-quick` (`api-auth-get`) requests, which may run without a dialog after `feed-pair` ([ADR 0019](./0019-feed-lab-bridge-selective-confirmation.md)); `mldsa-sign`, `mlkem-decapsulate`, and invalid quick payloads still confirm. `feed-pair` shows an origin approval dialog once per pairing.
 
 ### 7. `shell:open-external` hardening (Electron)
 
@@ -111,7 +111,7 @@ Flag is read in [`feedLabBridgeConfig.ts`](../../packages/core/src/feed/feedLabB
 
 ### Negative / limitations
 
-- **OS context switch** per oracle call (browser → app → browser); decrypting a thread may require multiple `ecdh-agree` hops
+- **OS context switch** per oracle call (browser → app → browser); decrypting a thread may require multiple `mlkem-decapsulate` hops
 - **URL size limits** on `feed-op` payloads (~32 KiB JSON)
 - **Callback tab** may flash briefly in the browser
 - **Mobile** requires `encrypt://` intent-filter / URL scheme registration
@@ -135,6 +135,17 @@ Flag is read in [`feedLabBridgeConfig.ts`](../../packages/core/src/feed/feedLabB
 - Initial implementation; superseded by thin oracles + local symmetric crypto to reduce round-trips and keep ciphertext handling in feed-lab
 
 ## Changes
+
+### 2026-12-29 — v10 oracle ops and ML-KEM bridge session ([0024](./0024-post-quantum-only-protocol.md), [0027](./0027-hkdf-context-binding-for-ml-kem-kek-derivation.md))
+
+| Topic | As accepted | Current |
+| ----- | ----------- | ------- |
+| Oracle ops | `ecdh-agree` + `ecdsa-sign` (P-256 ECDH / ES256) | `mlkem-decapsulate` + `mldsa-sign` (ML-KEM-768 / ML-DSA-65); `op-quick` unchanged (auth v3 signables) |
+| Deep-link session param | `bridgeSessionPublicJwk` (JSON-encoded ECDH JWK) | `bridgeSessionMlKemPublicKey` (Base64 ML-KEM-768 public key) |
+| Oracle-result envelope | Ephemeral ECDH + AES-GCM (`ephemeralPublicJwk`) | ML-KEM encapsulation + AES-GCM (`kemCiphertext` + per-envelope HKDF salt); KEK `info` bound as `feed-bridge-session\|feed-bridge-v1\|session=<sessionKeyId>` |
+| Session keypair | Non-extractable ECDH CryptoKey (ADR 0002 pattern) | ML-KEM-768 raw bytes, in memory only |
+
+Rationale: ADR 0024 (PQ-only protocol) requires the bridge's signing/agreement surface to move to ML-DSA-65 + ML-KEM-768; the migration plan (§6.3) scheduled it after the envelope slices. The executor (`feedLabBridgeOracles.ts`) now runs the ops for real against ADR 0025 envelope material — including `op-quick` auth v3 GET signing. Structural decisions (encrypt:// actions, callback + `localStorage` return channel, thin oracles, confirmation policy, feature flag) are unchanged.
 
 ### 2026-08-25 — Hash-route validation tied to protocol bridge flag
 
@@ -188,3 +199,5 @@ Threat model notes:
 - Related ADRs:
   - [0015](./0015-browser-integration-via-encrypt-protocol.md)
   - [0009](./0009-api-authentication-with-server-minted-redis-nonces.md)
+  - [0024](./0024-post-quantum-only-protocol.md) — PQ-only protocol; the v10 bridge ops and session crypto follow it
+  - [0027](./0027-hkdf-context-binding-for-ml-kem-kek-derivation.md) — bound HKDF `info` for the bridge session KEK

@@ -39,15 +39,15 @@ function describeAction(action: FeedLabBridgeDeepLinkAction): {
   if (action.type === 'feed-pair') {
     return {
       title: 'Connect Feed Lab',
-      description: `Feed Lab at ${action.origin} wants to use this Encrypt app for signing.`,
+      description: `Feed Lab at ${action.origin} wants to use this Encrypt app for signing and decryption.`,
       preview: null,
     };
   }
 
   const opLabel =
-    action.op === 'ecdh-agree'
-      ? 'Derive shared secret'
-      : action.op === 'ecdsa-sign'
+    action.op === 'mlkem-decapsulate'
+      ? 'Recover shared secret'
+      : action.op === 'mldsa-sign'
         ? 'Sign request'
         : action.op === 'op-quick'
           ? 'Quick sign'

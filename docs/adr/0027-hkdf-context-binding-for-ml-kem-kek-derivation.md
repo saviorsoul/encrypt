@@ -77,7 +77,7 @@ The global `HKDF_INFO` constant is removed. `deriveAesGcmKeyFromHkdfMaterial`, `
 ### Negative / limitations
 
 - **Breaking derivation change within v10** — anything encrypted under the unbound scheme becomes undecryptable. Only local/dev artifacts exist (no production users, per ADR 0024/0025); accepted.
-- **Feed-lab bridge not migrated** — `packages/core/src/feed/feedLabBridgeClientCrypto.ts` is still v9-era and already does not compile against v10 core (migration plan §6.3 schedules it, possibly moot). Its migration must adopt bound `info`; the required parameter makes that obligation explicit at compile time.
+- **Feed-lab bridge migrated (2026-12-29)** — obligation met: `feedLabBridgeClientCrypto.ts` and the bridge session envelope now compile against v10 core and adopt bound `info`. Manifest wraps go through the v10 KEK path (`derivePerRecipientKek` / `encryptManifestWithPerRecipientKek`, whose binding context is explicit per Decision 2), and the bridge session KEK follows the same pattern with its own label: `feed-bridge-session|feed-bridge-v1|session=<sessionKeyId>`.
 - Slightly more derivation inputs to keep in sync between encrypt and decrypt paths — both recompute from signed core + shard `keyId`; tests pin the format.
 - Binding does not change the §3.3 shard-substitution caveat: shards remain unsigned and integrity is still the GCM tag. Binding adds no attack surface (an adversary cannot forge a valid wrap without the recipient's KEM secret, bound or not).
 

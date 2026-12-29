@@ -13,10 +13,10 @@ import {
 } from '../../electron/deepLinks.js';
 
 const FEED_PAIR_URL =
-  'encrypt://feed-pair?origin=https%3A%2F%2Ffeednt.com&session=abc&callback=https%3A%2F%2Ffeednt.com%2F%23%2Fbridge-callback%2Fpair&bridgeSessionKeyId=b1&bridgeSessionPublicJwk=eyJrMSI6InYifQ';
+  'encrypt://feed-pair?origin=https%3A%2F%2Ffeednt.com&session=abc&callback=https%3A%2F%2Ffeednt.com%2F%23%2Fbridge-callback%2Fpair&bridgeSessionKeyId=b1&bridgeSessionMlKemPublicKey=eyJrMSI6InYifQ';
 
 const FEED_OP_URL =
-  'encrypt://feed-op?session=s1&requestId=r1&op=ecdsa-sign&payload=eyJ0ZXN0IjoxfQ&bridgeSessionKeyId=b1&bridgeSessionPublicJwk=eyJrMSI6InYifQ';
+  'encrypt://feed-op?session=s1&requestId=r1&op=mldsa-sign&payload=eyJ0ZXN0IjoxfQ&bridgeSessionKeyId=b1&bridgeSessionMlKemPublicKey=eyJrMSI6InYifQ';
 
 describe('parseDeepLink', () => {
   afterEach(() => {
@@ -125,7 +125,7 @@ describe('parseDeepLink', () => {
     expect(
       isBackgroundFeedBridgeDeepLinkAction({
         type: 'feed-op',
-        op: 'ecdsa-sign',
+        op: 'mldsa-sign',
       }),
     ).toBe(false);
   });
@@ -151,7 +151,7 @@ describe('parseDeepLink feed bridge (protocol bridge enabled)', () => {
         session: 'abc',
         callback: 'https://feednt.com/#/bridge-callback/pair',
         bridgeSessionKeyId: 'b1',
-        bridgeSessionPublicJwk: 'eyJrMSI6InYifQ',
+        bridgeSessionMlKemPublicKey: 'eyJrMSI6InYifQ',
       },
     });
   });
@@ -179,14 +179,51 @@ describe('parseDeepLink feed bridge (protocol bridge enabled)', () => {
         type: 'feed-op',
         session: 's1',
         requestId: 'r1',
-        op: 'ecdsa-sign',
+        op: 'mldsa-sign',
         payload: 'eyJ0ZXN0IjoxfQ',
         origin: '',
         callback: '',
         bridgeSessionKeyId: 'b1',
-        bridgeSessionPublicJwk: 'eyJrMSI6InYifQ',
+        bridgeSessionMlKemPublicKey: 'eyJrMSI6InYifQ',
       },
     });
+  });
+
+  it('rejects feed-op with the v9 session key param', () => {
+    expect(
+      parseDeepLink(
+        'encrypt://feed-op?session=s1&requestId=r1&op=mldsa-sign&payload=eyJ0ZXN0IjoxfQ&bridgeSessionKeyId=b1&bridgeSessionPublicJwk=eyJrMSI6InYifQ',
+      ).ok,
+    ).toBe(false);
+  });
+
+  it('rejects feed-op with a v9 op name', () => {
+    expect(
+      parseDeepLink(
+        'encrypt://feed-op?session=s1&requestId=r1&op=ecdsa-sign&payload=eyJ0ZXN0IjoxfQ&bridgeSessionKeyId=b1&bridgeSessionMlKemPublicKey=eyJrMSI6InYifQ',
+      ).ok,
+    ).toBe(false);
+  });
+
+  it('rejects feed-op missing bridge session params', () => {
+    expect(
+      parseDeepLink(
+        'encrypt://feed-op?session=s1&requestId=r1&op=mldsa-sign&payload=eyJ0ZXN0IjoxfQ',
+      ).ok,
+    ).toBe(false);
+    expect(
+      parseDeepLink(
+        'encrypt://feed-op?session=s1&requestId=r1&op=mldsa-sign&payload=eyJ0ZXN0IjoxfQ&bridgeSessionMlKemPublicKey=eyJrMSI6InYifQ',
+      ).ok,
+    ).toBe(false);
+  });
+
+  it('rejects feed-pair missing bridge session params', () => {
+    expect(
+      parseDeepLink(
+        'encrypt://feed-pair?origin=https%3A%2F%2Ffeednt.com&session=abc&callback=https%3A%2F%2Ffeednt.com%2F%23%2Fbridge-callback%2Fpair',
+      ).ok,
+    ).toBe(false);
   });
 });
 

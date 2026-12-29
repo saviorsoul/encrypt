@@ -6,8 +6,11 @@ import type { AuthRequestDescriptor } from '../crypto/authProof.ts';
 import { bytesToBase64Url } from '../utils/bytes.ts';
 import type { FeedBridgeEncryptedStorageRecord } from './feedLabBridgeSessionCrypto.ts';
 
-/** System-app oracles — signing and ECDH only; symmetric crypto stays in feed-lab. */
-export type FeedLabBridgeOracleOp = 'ecdh-agree' | 'ecdsa-sign' | 'op-quick';
+/** System-app oracles — ML-KEM decapsulation and ML-DSA signing; symmetric crypto stays in feed-lab. */
+export type FeedLabBridgeOracleOp =
+  | 'mlkem-decapsulate'
+  | 'mldsa-sign'
+  | 'op-quick';
 
 export type FeedLabBridgePairing = {
   sessionId: string;
@@ -15,7 +18,7 @@ export type FeedLabBridgePairing = {
   publicKey: string;
   origin: string;
   bridgeSessionKeyId: string;
-  bridgeSessionPublicJwk: JsonWebKey;
+  bridgeSessionMlKemPublicKey: string;
 };
 
 export type FeedLabBridgeDeepLinkAction =
@@ -25,7 +28,7 @@ export type FeedLabBridgeDeepLinkAction =
       session: string;
       callback: string;
       bridgeSessionKeyId: string;
-      bridgeSessionPublicJwk: string;
+      bridgeSessionMlKemPublicKey: string;
     }
   | {
       type: 'feed-op';
@@ -33,7 +36,7 @@ export type FeedLabBridgeDeepLinkAction =
       requestId: string;
       op: FeedLabBridgeOracleOp;
       bridgeSessionKeyId: string;
-      bridgeSessionPublicJwk: string;
+      bridgeSessionMlKemPublicKey: string;
       payload: string;
       origin: string;
       callback: string;
@@ -83,7 +86,7 @@ export function buildFeedPairDeepLink(options: {
   session: string;
   callback: string;
   bridgeSessionKeyId: string;
-  bridgeSessionPublicJwk: JsonWebKey;
+  bridgeSessionMlKemPublicKey: string;
 }): string {
   const params = new URLSearchParams();
   params.set('origin', options.origin);
@@ -91,8 +94,8 @@ export function buildFeedPairDeepLink(options: {
   params.set('callback', options.callback);
   params.set('bridgeSessionKeyId', options.bridgeSessionKeyId);
   params.set(
-    'bridgeSessionPublicJwk',
-    encodeFeedBridgePayload(options.bridgeSessionPublicJwk),
+    'bridgeSessionMlKemPublicKey',
+    options.bridgeSessionMlKemPublicKey,
   );
   return `encrypt://feed-pair?${params.toString()}`;
 }
@@ -102,7 +105,7 @@ export function buildFeedOpDeepLink(options: {
   requestId: string;
   op: FeedLabBridgeOracleOp;
   bridgeSessionKeyId: string;
-  bridgeSessionPublicJwk: JsonWebKey;
+  bridgeSessionMlKemPublicKey: string;
   payload: unknown;
   origin: string;
   callback: string;
@@ -115,8 +118,8 @@ export function buildFeedOpDeepLink(options: {
   params.set('callback', options.callback);
   params.set('bridgeSessionKeyId', options.bridgeSessionKeyId);
   params.set(
-    'bridgeSessionPublicJwk',
-    encodeFeedBridgePayload(options.bridgeSessionPublicJwk),
+    'bridgeSessionMlKemPublicKey',
+    options.bridgeSessionMlKemPublicKey,
   );
   params.set('payload', encodeFeedBridgePayload(options.payload));
   return `encrypt://feed-op?${params.toString()}`;
@@ -136,25 +139,26 @@ export function buildFeedBridgeCallbackUrl(
   return `${baseCallbackUrl}${separator}${params.toString()}`;
 }
 
-export type FeedLabBridgeEcdhAgreePayload = {
-  peerPublicJwk: JsonWebKey;
+export type FeedLabBridgeKemDecapsulatePayload = {
+  /** Shard ML-KEM-768 encapsulation ciphertext (standard Base64). */
+  kemCiphertext: string;
 };
 
-export type FeedLabBridgeEcdhAgreeResult = {
+export type FeedLabBridgeKemDecapsulateResult = {
   sharedSecret: string;
 };
 
-export type FeedLabBridgeEcdsaSignPayload = {
+export type FeedLabBridgeMlDsaSignPayload = {
   signable: Record<string, unknown>;
 };
 
-export type FeedLabBridgeEcdsaSignResult = {
+export type FeedLabBridgeMlDsaSignResult = {
   signature: string;
 };
 
 export type FeedLabBridgeOracleRequestContext = {
   bridgeSessionKeyId: string;
-  bridgeSessionPublicJwk: JsonWebKey;
+  bridgeSessionMlKemPublicKey: string;
 };
 
 export function isFeedLabBridgeDeepLinkAction(action: {

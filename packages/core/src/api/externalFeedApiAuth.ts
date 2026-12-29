@@ -67,7 +67,7 @@ export function createExternalFeedApiAuthProvider(
           );
           const result = authSignableIncludesBodyHash(request.method)
             ? await signer.requestBridgeOracle<{ signature: string }>(
-                'ecdsa-sign',
+                'mldsa-sign',
                 { signable },
               )
             : await signer.requestBridgeOracle<{ signature: string }>(

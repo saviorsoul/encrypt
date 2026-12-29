@@ -1,10 +1,35 @@
 import { bytesToBase64, base64ToBytes } from '../utils/bytes.ts';
-import { importPublicKeyExtractable } from '../crypto/ecdhKeys.ts';
-import { jwkWithoutKeyOps } from '../crypto/ecdhKeys.ts';
+import {
+  generateMlKem768KeyPair,
+  kemDecapsulate,
+  kemEncapsulate,
+  type MlKemKeyPair,
+  type MlKemPrivateKey,
+  type MlKemPublicKey,
+} from '../crypto/pq/pqMlKem.ts';
+import { deriveKekFromSharedSecret } from '../crypto/manifestEncrypt.ts';
 import { assertBrowserSubtleCrypto } from '../crypto/webCryptoContext.ts';
 
+const FEED_BRIDGE_SESSION_HKDF_INFO_VERSION = 'feed-bridge-v1';
+
+/**
+ * ADR 0027 context binding for the bridge session KEK: purpose label +
+ * derivation-scheme version + the session id, so the derivation is a pure
+ * function of the wire material and never crosses session contexts.
+ */
+function feedBridgeSessionKekHkdfInfo(
+  sessionKeyId: string,
+): Uint8Array<ArrayBuffer> {
+  return new TextEncoder().encode(
+    `feed-bridge-session|${FEED_BRIDGE_SESSION_HKDF_INFO_VERSION}|session=${sessionKeyId}`,
+  );
+}
+
 export type FeedBridgeSessionEnvelope = {
-  ephemeralPublicJwk: JsonWebKey;
+  /** ML-KEM-768 encapsulation ciphertext (standard Base64). */
+  kemCiphertext: string;
+  /** Random per-envelope HKDF salt (standard Base64). */
+  salt: string;
   iv: string;
   ciphertext: string;
 };
@@ -15,98 +40,63 @@ export type FeedBridgeEncryptedStorageRecord = {
   error?: string;
 };
 
-export async function generateFeedBridgeSessionKeyPair(): Promise<{
+export function generateFeedBridgeSessionKeyPair(): MlKemKeyPair & {
   sessionKeyId: string;
-  publicJwk: JsonWebKey;
-  privateKey: CryptoKey;
-  publicKey: CryptoKey;
-}> {
-  assertBrowserSubtleCrypto();
-  const keyPair = await crypto.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    true,
-    ['deriveKey', 'deriveBits'],
-  );
-  const publicJwk = jwkWithoutKeyOps(
-    await crypto.subtle.exportKey('jwk', keyPair.publicKey),
-  );
-  const privateJwk = await crypto.subtle.exportKey('jwk', keyPair.privateKey);
-  const privateKey = await crypto.subtle.importKey(
-    'jwk',
-    privateJwk,
-    { name: 'ECDH', namedCurve: 'P-256' },
-    false,
-    ['deriveKey', 'deriveBits'],
-  );
+} {
+  const keyPair = generateMlKem768KeyPair();
   const sessionKeyId =
     typeof crypto.randomUUID === 'function'
       ? crypto.randomUUID()
       : `${Date.now()}-${Math.random().toString(36).slice(2)}`;
-  return {
-    sessionKeyId,
-    publicJwk,
-    privateKey,
-    publicKey: keyPair.publicKey,
-  };
-}
-
-async function deriveAesGcmKey(
-  privateKey: CryptoKey,
-  peerPublicKey: CryptoKey,
-  usages: KeyUsage[],
-): Promise<CryptoKey> {
-  return crypto.subtle.deriveKey(
-    { name: 'ECDH', public: peerPublicKey },
-    privateKey,
-    { name: 'AES-GCM', length: 256 },
-    false,
-    usages,
-  );
+  return { sessionKeyId, ...keyPair };
 }
 
 export async function encryptFeedBridgeSessionPayload(
-  sessionPublicKey: CryptoKey,
+  sessionKeyId: string,
+  mlKemPublicKey: MlKemPublicKey,
   payload: unknown,
 ): Promise<FeedBridgeSessionEnvelope> {
-  const ephemeral = await crypto.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    true,
-    ['deriveKey', 'deriveBits'],
-  );
-  const aesKey = await deriveAesGcmKey(ephemeral.privateKey, sessionPublicKey, [
-    'encrypt',
-  ]);
+  assertBrowserSubtleCrypto();
+  const { kemCiphertext, kemSharedSecret } = kemEncapsulate(mlKemPublicKey);
+  const { kek, hkdfSalt } = await deriveKekFromSharedSecret(kemSharedSecret, {
+    info: feedBridgeSessionKekHkdfInfo(sessionKeyId),
+    keyUsages: ['encrypt'],
+  });
   const iv = crypto.getRandomValues(new Uint8Array(12));
   const plaintext = new TextEncoder().encode(JSON.stringify(payload));
   const ciphertext = await crypto.subtle.encrypt(
     { name: 'AES-GCM', iv },
-    aesKey,
+    kek,
     plaintext,
   );
   return {
-    ephemeralPublicJwk: jwkWithoutKeyOps(
-      await crypto.subtle.exportKey('jwk', ephemeral.publicKey),
-    ),
+    kemCiphertext: bytesToBase64(kemCiphertext),
+    salt: bytesToBase64(hkdfSalt),
     iv: bytesToBase64(iv),
     ciphertext: bytesToBase64(new Uint8Array(ciphertext)),
   };
 }
 
 export async function decryptFeedBridgeSessionPayload<T>(
-  sessionPrivateKey: CryptoKey,
+  sessionKeyId: string,
+  mlKemPrivateKey: MlKemPrivateKey,
   envelope: FeedBridgeSessionEnvelope,
 ): Promise<T> {
-  const peerPublic = await importPublicKeyExtractable(
-    envelope.ephemeralPublicJwk,
+  assertBrowserSubtleCrypto();
+  const sharedSecret = kemDecapsulate(
+    base64ToBytes(envelope.kemCiphertext),
+    mlKemPrivateKey,
   );
-  const aesKey = await deriveAesGcmKey(sessionPrivateKey, peerPublic, [
-    'decrypt',
-  ]);
+  const { kek } = await deriveKekFromSharedSecret(sharedSecret, {
+    salt: new Uint8Array(base64ToBytes(envelope.salt)),
+    info: feedBridgeSessionKekHkdfInfo(sessionKeyId),
+    keyUsages: ['decrypt'],
+  });
   const iv = base64ToBytes(envelope.iv);
   const ciphertext = base64ToBytes(envelope.ciphertext);
   const plaintext = await crypto.subtle.decrypt(
     { name: 'AES-GCM', iv: iv.slice().buffer },
-    aesKey,
+    kek,
     ciphertext.slice().buffer,
   );
   return JSON.parse(new TextDecoder().decode(plaintext)) as T;
