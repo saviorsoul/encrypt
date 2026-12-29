@@ -6,12 +6,13 @@ export type ListFriendshipsQuery = {
 
 export async function handleListFriendships(query: ListFriendshipsQuery) {
   const { ownerKeyId } = query;
-  const rows =
-    await friendshipRepository.listFriendshipsWithPublicKeys(ownerKeyId);
+  const rows = await friendshipRepository.listFriendshipsWithKeys(ownerKeyId);
   return rows.map(
     ({
       friendKeyId,
-      publicKey,
+      mlDsaPublicKey,
+      mlKemPublicKey,
+      bindingCredential,
       createdAt,
       invitationToken,
       messageHistorySharedAt,
@@ -19,7 +20,9 @@ export async function handleListFriendships(query: ListFriendshipsQuery) {
       sharesMuted,
     }) => ({
       friendKeyId,
-      publicKey,
+      mlDsaPublicKey,
+      mlKemPublicKey,
+      bindingCredential,
       invitationToken,
       createdAt: createdAt.toISOString(),
       messageHistorySharedAt: messageHistorySharedAt?.toISOString() ?? null,

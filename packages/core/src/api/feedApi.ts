@@ -66,11 +66,22 @@ export type CreateShareBatchRequest = {
 export type CreateMessageRequest = {
   version: number;
   wrap: string;
-  senderPublicJwk: Record<string, unknown>;
-  ephemeralPublicKey: Record<string, unknown>;
+  senderMlDsaPublicKey: string;
   encryptedContent: Record<string, unknown>;
   senderSignature: string;
   keyManifest: KeyManifestMap;
+};
+
+/**
+ * Published key material for a registered user (ADR 0024): the ML-DSA-65
+ * identity key, the ML-KEM-768 recipient key, and the ML-DSA binding
+ * credential signing `{ keyId, mlKemPublicKey }`. Keys are standard Base64;
+ * clients verify the credential before trusting `mlKemPublicKey`.
+ */
+export type UserKeyRecord = {
+  mlDsaPublicKey: string;
+  mlKemPublicKey: string;
+  bindingCredential: string;
 };
 
 export type FriendshipRequest = {
@@ -80,18 +91,20 @@ export type FriendshipRequest = {
   status: 'pending' | 'rejected';
   createdAt: string;
   updatedAt: string;
-  publicKey?: { x: string; y: string };
 };
+
+/** List-endpoint shape: counterparty keys are always present (requests for
+ * unregistered counterparties are filtered out server-side). */
+export type FriendshipRequestWithKeys = FriendshipRequest & UserKeyRecord;
 
 export type Friendship = {
   friendKeyId: string;
-  publicKey: { x: string; y: string };
   invitationToken: string | null;
   messageHistorySharedAt: string | null;
   messagesMuted: boolean;
   sharesMuted: boolean;
   createdAt: string;
-};
+} & UserKeyRecord;
 
 export type FriendshipMuteScope = 'messages' | 'shares';
 
@@ -100,8 +113,8 @@ export type CreateFriendshipRequestResult =
   | { status: 'accepted' };
 
 export type FriendshipRequests = {
-  incoming: FriendshipRequest[];
-  outgoing: FriendshipRequest[];
+  incoming: FriendshipRequestWithKeys[];
+  outgoing: FriendshipRequestWithKeys[];
 };
 
 export type FriendInvitation = {
@@ -117,7 +130,9 @@ export type FriendInvitationPublic = {
   token: string;
   status: 'pending';
   inviterKeyId: string;
-  inviterPublicKey: { x: string; y: string };
+  inviterMlDsaPublicKey: string;
+  inviterMlKemPublicKey: string;
+  inviterBindingCredential: string;
   createdAt: string;
 };
 
@@ -530,6 +545,21 @@ export function createFeedApi(config: FeedApiConfig) {
         method: 'DELETE',
         headers: { 'Content-Type': 'application/json' },
         body: '{}',
+      });
+      if (!response.ok) {
+        throw new Error(await readApiError(response));
+      }
+    },
+
+    /** Key upload (ADR 0028): registers or rotates this identity's keys. */
+    async postAccountKeys(body: {
+      mlKemPublicKey: string;
+      bindingCredential: string;
+    }): Promise<void> {
+      const response = await authorizedFetch('/api/account/keys', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(body),
       });
       if (!response.ok) {
         throw new Error(await readApiError(response));

@@ -1,5 +1,6 @@
 export type {
   RegisterKeysInput,
+  UserKeyRecord,
   UserRepository,
 } from './domain/ports/UserRepository.js';
 export {

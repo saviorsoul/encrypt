@@ -16,11 +16,11 @@ export async function handleGetFriendInvitation(
     throw notFound('Invitation not found.');
   }
 
-  const publicKeys = await userRepository.findPublicKeysByKeyIds([
+  const inviterKeys = await userRepository.findKeyRecordsByKeyIds([
     row.inviterKeyId,
   ]);
-  const inviterPublicKey = publicKeys.get(row.inviterKeyId);
-  if (!inviterPublicKey) {
+  const inviterKeyRecord = inviterKeys.get(row.inviterKeyId);
+  if (!inviterKeyRecord) {
     throw notFound('Invitation not found.');
   }
 
@@ -38,7 +38,9 @@ export async function handleGetFriendInvitation(
     token: row.token,
     status: 'pending',
     inviterKeyId: row.inviterKeyId,
-    inviterPublicKey,
+    inviterMlDsaPublicKey: inviterKeyRecord.mlDsaPublicKey,
+    inviterMlKemPublicKey: inviterKeyRecord.mlKemPublicKey,
+    inviterBindingCredential: inviterKeyRecord.bindingCredential,
     createdAt: row.createdAt.toISOString(),
   };
 }
