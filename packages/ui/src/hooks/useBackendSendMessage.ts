@@ -102,8 +102,12 @@ export function useBackendSendMessage(
           const payload = await encryptWithManifest(
             plaintext,
             recipients,
-            material.senderPublicKey,
-            material.ecdsaSignPrivateKey,
+            {
+              keyId: material.keyId,
+              mlDsaPublicKey: material.senderPublicKey,
+              mlKemPublicKey: material.senderMlKemPublicKey,
+            },
+            material.mlDsaSignPrivateKey,
           );
           const body = JSON.parse(payload) as Record<string, unknown>;
           const result = await api.postMessage(

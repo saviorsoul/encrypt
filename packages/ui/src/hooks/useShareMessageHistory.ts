@@ -1,4 +1,5 @@
 import { useCallback, useState } from 'react';
+import { mlKemPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlKem';
 import type { ShareMessageHistoryProgress } from '@encrypt/core/feed/shareMessageHistory';
 import { shareMessageHistoryWithFriend } from '@encrypt/core/feed/shareMessageHistory';
 import type { StoredFeedDelivery } from '@encrypt/core/feed/types';
@@ -23,14 +24,10 @@ export type UseShareMessageHistoryOptions = {
     onProgress?: (done: number, total: number) => void;
   }) => Promise<void>;
   keys: ShareMessageHistoryKeys;
-  importFriendPublicKey: (publicKeyJwk: {
-    x: string;
-    y: string;
-  }) => Promise<CryptoKey>;
 };
 
 export function useShareMessageHistory(options: UseShareMessageHistoryOptions) {
-  const { api, shareMessagesBatch, keys, importFriendPublicKey } = options;
+  const { api, shareMessagesBatch, keys } = options;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [progress, setProgress] = useState<ShareMessageHistoryProgress | null>(
@@ -38,7 +35,7 @@ export function useShareMessageHistory(options: UseShareMessageHistoryOptions) {
   );
 
   const shareHistoryWithFriend = useCallback(
-    async (friend: { keyId: string; publicKey: { x: string; y: string } }) => {
+    async (friend: { keyId: string; mlKemPublicKey: string }) => {
       setError(null);
       setProgress(null);
 
@@ -49,12 +46,14 @@ export function useShareMessageHistory(options: UseShareMessageHistoryOptions) {
 
       setBusy(true);
       try {
-        const friendPublicKey = await importFriendPublicKey(friend.publicKey);
+        const friendMlKemPublicKey = mlKemPublicKeyFromBase64(
+          friend.mlKemPublicKey,
+        );
         await shareMessageHistoryWithFriend({
           api,
           shareMessagesBatch,
           friendKeyId: friend.keyId,
-          friendPublicKey,
+          friendMlKemPublicKey,
           onProgress: setProgress,
         });
         return true;
@@ -67,7 +66,7 @@ export function useShareMessageHistory(options: UseShareMessageHistoryOptions) {
         setBusy(false);
       }
     },
-    [api, importFriendPublicKey, keys.keyId, shareMessagesBatch],
+    [api, keys.keyId, shareMessagesBatch],
   );
 
   const clearProgress = useCallback(() => {
