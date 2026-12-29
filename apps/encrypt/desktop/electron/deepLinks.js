@@ -24,7 +24,11 @@ export const MAX_FEED_BRIDGE_PAYLOAD_LENGTH = 32 * 1024;
 
 const PROTOCOL = 'encrypt:';
 
-const FEED_BRIDGE_OPS = new Set(['ecdh-agree', 'ecdsa-sign', 'op-quick']);
+const FEED_BRIDGE_OPS = new Set([
+  'mlkem-decapsulate',
+  'mldsa-sign',
+  'op-quick',
+]);
 
 /**
  * @param {import('./deepLinks.js').DeepLinkAction | { type: string; op?: string }} action
@@ -220,7 +224,7 @@ export function parseDeepLink(href) {
       'session',
       'callback',
       'bridgeSessionKeyId',
-      'bridgeSessionPublicJwk',
+      'bridgeSessionMlKemPublicKey',
     ]);
     for (const key of params.keys()) {
       if (!allowedKeys.has(key)) {
@@ -263,6 +267,22 @@ export function parseDeepLink(href) {
       return { ok: false, error: pairCallbackError };
     }
 
+    const bridgeSessionKeyIdResult = validateNonEmptyTextParam(
+      params.get('bridgeSessionKeyId') ?? '',
+      'encrypt://feed-pair requires a non-empty bridgeSessionKeyId param.',
+    );
+    if (!bridgeSessionKeyIdResult.ok) {
+      return bridgeSessionKeyIdResult;
+    }
+
+    const bridgeSessionMlKemPublicKeyResult = validateNonEmptyTextParam(
+      params.get('bridgeSessionMlKemPublicKey') ?? '',
+      'encrypt://feed-pair requires a non-empty bridgeSessionMlKemPublicKey param.',
+    );
+    if (!bridgeSessionMlKemPublicKeyResult.ok) {
+      return bridgeSessionMlKemPublicKeyResult;
+    }
+
     return {
       ok: true,
       action: {
@@ -270,8 +290,8 @@ export function parseDeepLink(href) {
         origin: originResult.text,
         session: sessionResult.text,
         callback: callbackResult.text,
-        bridgeSessionKeyId: params.get('bridgeSessionKeyId') ?? '',
-        bridgeSessionPublicJwk: params.get('bridgeSessionPublicJwk') ?? '',
+        bridgeSessionKeyId: bridgeSessionKeyIdResult.text,
+        bridgeSessionMlKemPublicKey: bridgeSessionMlKemPublicKeyResult.text,
       },
     };
   }
@@ -285,7 +305,7 @@ export function parseDeepLink(href) {
       'origin',
       'callback',
       'bridgeSessionKeyId',
-      'bridgeSessionPublicJwk',
+      'bridgeSessionMlKemPublicKey',
     ]);
     for (const key of params.keys()) {
       if (!allowedKeys.has(key)) {
@@ -327,6 +347,22 @@ export function parseDeepLink(href) {
       return payloadResult;
     }
 
+    const bridgeSessionKeyIdResult = validateNonEmptyTextParam(
+      params.get('bridgeSessionKeyId') ?? '',
+      'encrypt://feed-op requires a non-empty bridgeSessionKeyId param.',
+    );
+    if (!bridgeSessionKeyIdResult.ok) {
+      return bridgeSessionKeyIdResult;
+    }
+
+    const bridgeSessionMlKemPublicKeyResult = validateNonEmptyTextParam(
+      params.get('bridgeSessionMlKemPublicKey') ?? '',
+      'encrypt://feed-op requires a non-empty bridgeSessionMlKemPublicKey param.',
+    );
+    if (!bridgeSessionMlKemPublicKeyResult.ok) {
+      return bridgeSessionMlKemPublicKeyResult;
+    }
+
     return {
       ok: true,
       action: {
@@ -337,8 +373,8 @@ export function parseDeepLink(href) {
         payload: payloadResult.text,
         origin: params.get('origin') ?? '',
         callback: params.get('callback') ?? '',
-        bridgeSessionKeyId: params.get('bridgeSessionKeyId') ?? '',
-        bridgeSessionPublicJwk: params.get('bridgeSessionPublicJwk') ?? '',
+        bridgeSessionKeyId: bridgeSessionKeyIdResult.text,
+        bridgeSessionMlKemPublicKey: bridgeSessionMlKemPublicKeyResult.text,
       },
     };
   }

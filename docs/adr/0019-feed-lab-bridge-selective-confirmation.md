@@ -44,10 +44,10 @@ Classification is by **oracle op** and **decoded payload**, not by URL shape alo
 | Oracle | Auto without dialog (phase 1) | Still requires confirmation |
 | ------ | ----------------------------- | ----------------------------- |
 | `op-quick` | Strict `api-auth-get` JSON payload (GET `/api/…` auth only) | Invalid or unknown quick-op payloads |
-| `ecdsa-sign` | — | All `ecdsa-sign` (POST/DELETE API auth, manifest signatures, …) |
-| `ecdh-agree` | — (phase 1) | All `ecdh-agree` calls (unlocks local decrypt of fetched ciphertext) |
+| `mldsa-sign` | — | All `mldsa-sign` (POST/DELETE API auth, manifest/share/comment signatures, …) |
+| `mlkem-decapsulate` | — (phase 1) | All `mlkem-decapsulate` calls (unlocks local decrypt of fetched ciphertext) |
 
-**Phase 1 scope:** feed-lab uses **`op-quick`** for GET API auth. The Encrypt app auto-executes `op-quick` only when the payload passes strict JSON validation. All `ecdsa-sign` and `ecdh-agree` ops keep the confirmation dialog.
+**Phase 1 scope:** feed-lab uses **`op-quick`** for GET API auth. The Encrypt app auto-executes `op-quick` only when the payload passes strict JSON validation. All `mldsa-sign` and `mlkem-decapsulate` ops keep the confirmation dialog.
 
 ### 3. `op-quick` payload format and validation
 
@@ -58,7 +58,7 @@ GET API auth uses a dedicated oracle op with a versioned, discriminated JSON env
   "v": 1,
   "kind": "api-auth-get",
   "auth": {
-    "v": 2,
+    "v": 3,
     "keyId": "…",
     "method": "GET",
     "path": "/api/inbox",
@@ -80,7 +80,7 @@ Validation is **structural**, not inferred from a loose `signable` record:
 
 New quick-op kinds are added by extending `FeedLabBridgeQuickOpKind`, registering a parser in `QUICK_OP_PARSERS`, and deciding auto-approval policy per kind.
 
-`ecdsa-sign` is no longer auto-approved; only explicitly structured `op-quick` payloads qualify.
+`mldsa-sign` is not auto-approved; only explicitly structured `op-quick` payloads qualify.
 
 ### 4. Auto-approved ops still use the full bridge path
 
@@ -121,7 +121,7 @@ When the user loads a private key via file picker (non-bridge mode), `SignNetwor
 
 - **Malicious feed-lab origin after pairing** could trigger unlimited GET auth signatures without further prompts until the user disconnects. Mitigations: pairing is origin-scoped; GET proofs are nonce-single-use; responses are ciphertext/metadata only.
 - **OS context switch per GET** may remain (auto-sign does not remove `encrypt://` round-trip in phase 1).
-- **`ecdh-agree` still confirms** — decrypting a thread may still feel heavy until a later phase addresses decrypt oracle policy.
+- **`mlkem-decapsulate` still confirms** — decrypting a thread may still feel heavy until a later phase addresses decrypt oracle policy.
 - Users cannot opt into “confirm every GET” without a future setting (not in phase 1).
 
 ## Alternatives considered
@@ -146,11 +146,20 @@ When the user loads a private key via file picker (non-bridge mode), `SignNetwor
 
 - Protocol bridge must be enabled (`VITE_FEED_LAB_PROTOCOL_BRIDGE=true`) for any of the behaviour below to be reachable
 - [`feedLabBridgeQuickOp.ts`](../../packages/core/src/feed/feedLabBridgeQuickOp.ts) — strict payload types, parsers, and `buildFeedLabBridgeQuickOpApiAuthGetPayload`
-- [`externalFeedApiAuth.ts`](../../packages/core/src/api/externalFeedApiAuth.ts) — GET auth uses `op-quick`; POST/DELETE use `ecdsa-sign`
+- [`externalFeedApiAuth.ts`](../../packages/core/src/api/externalFeedApiAuth.ts) — GET auth uses `op-quick`; POST/DELETE use `mldsa-sign`
 - [`feedLabBridgeOracles.ts`](../../packages/core/src/feed/feedLabBridgeOracles.ts) — `op-quick` validates then signs
 - [`FeedLabBridgeHandler.tsx`](../../apps/encrypt/web/src/components/providers/FeedLabBridgeHandler.tsx) — auto-executes validated `op-quick` for paired sessions
 
 Auto-approval requires a paired session with a known `keyId` in `approvedSessions`.
+
+## Changes
+
+### 2026-12-29 — v10 oracle op names ([0018](./0018-feed-lab-bridge-via-encrypt-protocol.md))
+
+| Topic | As accepted | Current |
+| ----- | ----------- | ------- |
+| Confirming ops | `ecdsa-sign`, `ecdh-agree` | `mldsa-sign`, `mlkem-decapsulate` (ADR 0024 PQ migration — policy unchanged: only validated `op-quick` auto-approves) |
+| Quick-op auth signable example | `auth.v: 2` | `auth.v: 3` (auth v3, ML-DSA — see [0009](./0009-api-authentication-with-server-minted-redis-nonces.md) Changes) |
 
 ## References
 
@@ -162,5 +171,5 @@ Auto-approval requires a paired session with a known `keyId` in `approvedSession
   - [`packages/core/src/api/externalFeedApiAuth.ts`](../../packages/core/src/api/externalFeedApiAuth.ts)
 - Related ADRs:
   - [0018](./0018-feed-lab-bridge-via-encrypt-protocol.md) — bridge protocol, feature flag (`VITE_FEED_LAB_PROTOCOL_BRIDGE`, default off), and confirmation rules
-  - [0009](./0009-api-authentication-with-server-minted-redis-nonces.md) — signable v2 and nonce semantics
+  - [0009](./0009-api-authentication-with-server-minted-redis-nonces.md) — nonce semantics and request-bound signables
   - [0007](./0007-api-authentication-with-time-slot-ecdsa-proofs.md) — weaker GET auth tradeoff

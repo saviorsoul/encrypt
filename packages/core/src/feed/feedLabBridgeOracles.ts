@@ -1,31 +1,68 @@
+import { bytesToBase64, base64ToBytes } from '../utils/bytes.ts';
 import type { UploadedPrivateKeyMaterial } from '../crypto/privateKeyMaterial.ts';
+import { kemDecapsulate } from '../crypto/pq/pqMlKem.ts';
+import { signCanonicalBodyWithMlDsa } from '../crypto/manifestSign.ts';
+import {
+  parseFeedLabBridgeQuickOpPayload,
+  quickOpPayloadToSignable,
+} from './feedLabBridgeQuickOp.ts';
 import type {
-  FeedLabBridgeEcdhAgreeResult,
-  FeedLabBridgeEcdsaSignResult,
+  FeedLabBridgeKemDecapsulatePayload,
+  FeedLabBridgeKemDecapsulateResult,
+  FeedLabBridgeMlDsaSignPayload,
+  FeedLabBridgeMlDsaSignResult,
   FeedLabBridgeOracleOp,
 } from './feedLabBridge.ts';
 
+export type FeedLabBridgeOracleResult =
+  | FeedLabBridgeKemDecapsulateResult
+  | FeedLabBridgeMlDsaSignResult;
+
 /**
- * Feed Lab bridge auth oracle — v9 ES256/ECDH path, disabled pending auth v3.
+ * Feed Lab bridge op executor — v10 (ML-DSA-65 + ML-KEM-768), run inside the
+ * Encrypt app against the user's ADR 0025 key material.
  *
- * ADR 0024 moved the Encrypt identity to ML-DSA-65 + ML-KEM-768; the private
- * key envelope (ADR 0025) no longer carries a P-256 key, so the bridge's
- * `ecdh-agree` / `ecdsa-sign` / `op-quick` operations cannot produce the
- * ES256 signatures the API auth v2 path expects. They fail closed here until
- * auth moves to v3 (ML-DSA — migration plan §6.5 / Phase 3).
- *
- * Proposal: replace with ML-DSA counterparts (`mlkem-agree` / `mldsa-sign`)
- * when the bridge protocol is versioned up alongside auth v3.
+ * `mlkem-decapsulate` recovers a shard's shared secret, `mldsa-sign` signs a
+ * canonical body, and `op-quick` signs an auto-approvable API auth GET
+ * (auth v3). Symmetric crypto never crosses the bridge — it stays in feed-lab.
  */
-export async function executeFeedLabBridgeOracle(
+export function executeFeedLabBridgeOracle(
   material: UploadedPrivateKeyMaterial,
   op: FeedLabBridgeOracleOp,
   payload: unknown,
-): Promise<FeedLabBridgeEcdhAgreeResult | FeedLabBridgeEcdsaSignResult> {
-  void payload;
-  throw new Error(
-    `Feed bridge oracle "${op}" for identity ${material.keyId} is disabled: ` +
-      'the v10 identity (ML-DSA-65 + ML-KEM-768) has no P-256 key for API ' +
-      'auth v2. Pending auth v3 (migration plan Phase 3).',
-  );
+): FeedLabBridgeOracleResult {
+  switch (op) {
+    case 'mlkem-decapsulate': {
+      const { kemCiphertext } = payload as FeedLabBridgeKemDecapsulatePayload;
+      const sharedSecret = kemDecapsulate(
+        base64ToBytes(kemCiphertext),
+        material.mlKemPrivateKey,
+      );
+      return { sharedSecret: bytesToBase64(sharedSecret) };
+    }
+    case 'mldsa-sign': {
+      const { signable } = payload as FeedLabBridgeMlDsaSignPayload;
+      return {
+        signature: signCanonicalBodyWithMlDsa(
+          material.mlDsaSignPrivateKey,
+          signable,
+        ),
+      };
+    }
+    case 'op-quick': {
+      const parsed = parseFeedLabBridgeQuickOpPayload(payload);
+      if (!parsed) {
+        throw new Error(
+          'op-quick payload is not an auto-approvable API auth request.',
+        );
+      }
+      const signable = quickOpPayloadToSignable(parsed);
+      return {
+        signature: signCanonicalBodyWithMlDsa(
+          material.mlDsaSignPrivateKey,
+          signable as unknown as Record<string, unknown>,
+        ),
+      };
+    }
+  }
 }

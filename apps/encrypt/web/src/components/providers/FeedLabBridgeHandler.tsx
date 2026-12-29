@@ -18,13 +18,16 @@ import {
   buildFeedBridgeCallbackUrl,
   decodeFeedBridgePayload,
   type FeedLabBridgeDeepLinkAction,
-  type FeedLabBridgeOracleOp,
 } from '@encrypt/core/feed/feedLabBridge';
 import { isAutoApprovableFeedLabBridgeQuickOp } from '@encrypt/core/feed/feedLabBridgeQuickOp';
 import { isBackgroundFeedLabBridgeOp } from '@encrypt/core/feed/feedLabBridgeBackground';
 import { executeFeedLabBridgeOracle } from '@encrypt/core/feed/feedLabBridgeOracles';
 import { encryptFeedBridgeSessionPayload } from '@encrypt/core/feed/feedLabBridgeSessionCrypto';
-import { importPublicKeyExtractable } from '@encrypt/core/crypto/ecdhKeys';
+import { mlDsaPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import {
+  mlKemPublicKeyFromBase64,
+  mlKemPublicKeyToBase64,
+} from '@encrypt/core/crypto/pq/pqMlKem';
 import {
   dispatchFeedLabBridgeAction,
   isFeedLabBridgeDeepLinkAction,
@@ -57,6 +60,13 @@ type KeyMismatchState = {
 };
 
 const approvedSessions = new Map<string, ApprovedFeedBridgeSession>();
+
+// Ops this build can execute; unknown ops (e.g. a v9 client's `ecdsa-sign`) fail loud.
+const FEED_BRIDGE_V10_OPS = new Set<string>([
+  'mlkem-decapsulate',
+  'mldsa-sign',
+  'op-quick',
+]);
 
 function canRunOpQuickSilently(
   action: FeedLabBridgeDeepLinkAction,
@@ -177,9 +187,10 @@ function buildPairCompleteUrl(
   options: {
     session: string;
     keyId: string;
-    publicKey: { x: string; y: string };
+    mlDsaPublicKey: string;
+    mlKemPublicKey: string;
     bridgeSessionKeyId?: string;
-    bridgeSessionPublicJwk?: string;
+    bridgeSessionMlKemPublicKey?: string;
     error?: string;
   },
 ): string {
@@ -190,29 +201,35 @@ function buildPairCompleteUrl(
     if (options.bridgeSessionKeyId) {
       params.set('bridgeSessionKeyId', options.bridgeSessionKeyId);
     }
-    if (options.bridgeSessionPublicJwk) {
-      params.set('bridgeSessionPublicJwk', options.bridgeSessionPublicJwk);
+    if (options.bridgeSessionMlKemPublicKey) {
+      params.set(
+        'bridgeSessionMlKemPublicKey',
+        options.bridgeSessionMlKemPublicKey,
+      );
     }
     return `${callback}?${params.toString()}`;
   }
   params.set('keyId', options.keyId);
-  params.set('publicKeyX', options.publicKey.x);
-  params.set('publicKeyY', options.publicKey.y);
+  params.set('mlDsaPublicKey', options.mlDsaPublicKey);
+  params.set('mlKemPublicKey', options.mlKemPublicKey);
   if (options.bridgeSessionKeyId) {
     params.set('bridgeSessionKeyId', options.bridgeSessionKeyId);
   }
-  if (options.bridgeSessionPublicJwk) {
-    params.set('bridgeSessionPublicJwk', options.bridgeSessionPublicJwk);
+  if (options.bridgeSessionMlKemPublicKey) {
+    params.set(
+      'bridgeSessionMlKemPublicKey',
+      options.bridgeSessionMlKemPublicKey,
+    );
   }
   return `${callback}?${params.toString()}`;
 }
 
 function pairBridgeSessionParams(
   action: Extract<FeedLabBridgeDeepLinkAction, { type: 'feed-pair' }>,
-): { bridgeSessionKeyId: string; bridgeSessionPublicJwk: string } {
+): { bridgeSessionKeyId: string; bridgeSessionMlKemPublicKey: string } {
   return {
     bridgeSessionKeyId: action.bridgeSessionKeyId,
-    bridgeSessionPublicJwk: action.bridgeSessionPublicJwk,
+    bridgeSessionMlKemPublicKey: action.bridgeSessionMlKemPublicKey,
   };
 }
 
@@ -226,7 +243,8 @@ async function cancelBridgeAction(
       buildPairCompleteUrl(action.callback, {
         session: action.session,
         keyId: '',
-        publicKey: { x: '', y: '' },
+        mlDsaPublicKey: '',
+        mlKemPublicKey: '',
         error: message,
         ...pairBridgeSessionParams(action),
       }),
@@ -262,13 +280,45 @@ async function executeConfirmedBridgeAction(
   browserPackage: string | null,
 ): Promise<void> {
   if (action.type === 'feed-pair') {
-    // Feed Lab pairing is part of the v9 ES256/ECDH auth path: the v10 private
-    // key envelope (ADR 0025) no longer carries a P-256 key, so pairing
-    // cannot hand Feed Lab an ECDH public key. Fail closed until auth v3
-    // (migration plan §6.5 / Phase 3), mirroring the bridge oracle.
-    throw new Error(
-      'Feed Lab pairing is disabled: the v10 identity (ML-DSA-65 + ML-KEM-768) has no P-256 key for API auth v2. Pending auth v3 (migration plan Phase 3).',
+    const pairValidationError = validateFeedLabPairCallback(
+      action.callback,
+      action.origin,
     );
+    if (pairValidationError) {
+      throw new Error(pairValidationError);
+    }
+
+    mlKemPublicKeyFromBase64(action.bridgeSessionMlKemPublicKey);
+
+    await withUploadedPrivateKey(async (material) => {
+      const existing = approvedSessions.get(action.session);
+      if (existing?.keyId && material.keyId !== existing.keyId) {
+        throw new FeedLabBridgeKeyMismatchError(existing.keyId, material.keyId);
+      }
+      approvedSessions.set(action.session, {
+        origin: action.origin,
+        callbackBase: action.callback,
+        keyId: material.keyId,
+        browserPackage: browserPackage ?? null,
+      });
+
+      await openValidatedExternalUrl(
+        buildPairCompleteUrl(action.callback, {
+          session: action.session,
+          keyId: material.keyId,
+          mlDsaPublicKey: mlDsaPublicKeyToBase64(material.senderPublicKey),
+          mlKemPublicKey: mlKemPublicKeyToBase64(material.senderMlKemPublicKey),
+          ...pairBridgeSessionParams(action),
+        }),
+        'pair',
+        browserPackage,
+      );
+    });
+    return;
+  }
+
+  if (!FEED_BRIDGE_V10_OPS.has(action.op)) {
+    throw new Error(`Unknown feed bridge operation "${action.op}".`);
   }
 
   let session = resolveFeedOpSession(action, browserPackage);
@@ -282,11 +332,8 @@ async function executeConfirmedBridgeAction(
   }
 
   const activeSession = session;
-  const bridgeSessionPublicJwk = decodeFeedBridgePayload<JsonWebKey>(
-    action.bridgeSessionPublicJwk,
-  );
-  const sessionPublicKey = await importPublicKeyExtractable(
-    bridgeSessionPublicJwk,
+  const sessionMlKemPublicKey = mlKemPublicKeyFromBase64(
+    action.bridgeSessionMlKemPublicKey,
   );
   const payload = decodeFeedBridgePayload<unknown>(action.payload);
   const oracleResult = await withUploadedPrivateKey(async (material) => {
@@ -303,15 +350,12 @@ async function executeConfirmedBridgeAction(
       });
       session = approvedSessions.get(action.session) ?? activeSession;
     }
-    return executeFeedLabBridgeOracle(
-      material,
-      action.op as FeedLabBridgeOracleOp,
-      payload,
-    );
+    return executeFeedLabBridgeOracle(material, action.op, payload);
   });
 
   const envelope = await encryptFeedBridgeSessionPayload(
-    sessionPublicKey,
+    action.bridgeSessionKeyId,
+    sessionMlKemPublicKey,
     oracleResult,
   );
 
@@ -351,7 +395,8 @@ async function reportBridgeActionFailure(
       buildPairCompleteUrl(action.callback, {
         session: action.session,
         keyId: '',
-        publicKey: { x: '', y: '' },
+        mlDsaPublicKey: '',
+        mlKemPublicKey: '',
         error: message,
         ...pairBridgeSessionParams(action),
       }),

@@ -15,7 +15,7 @@ function buildQuickOpAction(payload: unknown) {
     requestId: 'request-1',
     op: 'op-quick' as const,
     bridgeSessionKeyId: 'bridge-1',
-    bridgeSessionPublicJwk: 'eyJrMSI6InYifQ',
+    bridgeSessionMlKemPublicKey: 'YnJpZGdlLXNlc3Npb24tcHVi',
     payload: encodeFeedBridgePayload(payload),
     origin: 'https://feed.example.com',
     callback: 'https://feed.example.com/bridge-callback',
@@ -41,9 +41,9 @@ describe('isBackgroundFeedLabBridgeOp', () => {
     expect(isBackgroundFeedLabBridgeOp(action)).toBe(true);
   });
 
-  it('rejects ecdsa-sign actions', () => {
+  it('rejects mldsa-sign actions', () => {
     const action = buildQuickOpAction({});
-    expect(isBackgroundFeedLabBridgeOp({ ...action, op: 'ecdsa-sign' })).toBe(
+    expect(isBackgroundFeedLabBridgeOp({ ...action, op: 'mldsa-sign' })).toBe(
       false,
     );
   });

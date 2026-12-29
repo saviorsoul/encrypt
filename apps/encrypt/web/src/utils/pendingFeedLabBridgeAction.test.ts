@@ -9,9 +9,9 @@ const SAMPLE_ACTION = {
   type: 'feed-op' as const,
   session: 'session-1',
   requestId: 'request-1',
-  op: 'ecdsa-sign' as const,
+  op: 'mldsa-sign' as const,
   bridgeSessionKeyId: 'bridge-1',
-  bridgeSessionPublicJwk: 'eyJrMSI6InYifQ',
+  bridgeSessionMlKemPublicKey: 'YnJpZGdlLXNlc3Npb24tcHVi',
   payload: 'eyJ0ZXN0IjoxfQ',
   origin: 'https://feed.example.com',
   callback: 'https://feed.example.com/bridge-callback',
@@ -29,7 +29,9 @@ describe('pendingFeedLabBridgeAction', () => {
       confirmed: true,
     });
 
-    expect(sessionStorage.getItem(PENDING_FEED_LAB_BRIDGE_ACTION_KEY)).toBeTruthy();
+    expect(
+      sessionStorage.getItem(PENDING_FEED_LAB_BRIDGE_ACTION_KEY),
+    ).toBeTruthy();
     expect(readPendingFeedLabBridgeAction()).toEqual({
       action: SAMPLE_ACTION,
       browserPackage: 'com.example.browser',
