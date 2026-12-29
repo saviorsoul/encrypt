@@ -3,8 +3,12 @@ import {
   isPrivateKeyMismatchError,
   type UploadedPrivateKeyMaterial,
 } from '@encrypt/core/crypto/privateKeyMaterial';
-import { generateExtractableEcdhKeyPair } from '@encrypt/core/crypto/ecdhKeys';
-import { slimEcPrivateJwk } from '@encrypt/core/crypto/jwkThumbprint';
+import {
+  createPrivateKeyEnvelope,
+  type PrivateKeyEnvelope,
+} from '@encrypt/core/crypto/pq/pqKeyEnvelope';
+import { generateMlDsa65KeyPair } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { generateMlKem768KeyPair } from '@encrypt/core/crypto/pq/pqMlKem';
 import { getActivePrivateKeyId } from './activePrivateKeyId.ts';
 import {
   ELECTRON_STORED_KEY_UNLOCK_FAILED,
@@ -23,7 +27,7 @@ import {
   pickPrivateKeyJwkInElectronNativeDialog,
 } from './privateKeyJwkPickers.ts';
 import { isElectronApp } from './isElectronApp.ts';
-import { parsePrivateKeyJwkText } from './privateKeyJwkText.ts';
+import { parsePrivateKeyEnvelopeText } from './privateKeyJwkText.ts';
 import {
   cachePrivateKeyMaterial,
   clearSessionPrivateKeyMemory,
@@ -99,18 +103,18 @@ function getSafeStorageDiscoveryBridge():
   return getPrivateKeySafeStorageBridge() ?? undefined;
 }
 
-async function materialFromStoredPayload(
+function materialFromStoredPayload(
   payload: StoredPrivateKeyJwkPayload,
-): Promise<UploadedPrivateKeyMaterial> {
-  const parsed = parsePrivateKeyJwkText(payload.jwkText);
+): UploadedPrivateKeyMaterial {
+  const parsed = parsePrivateKeyEnvelopeText(payload.jwkText);
   if (!parsed.ok) {
     throw new Error('Stored private key is invalid.');
   }
 
-  return importUploadedPrivateKeyMaterial(parsed.jwk);
+  return importUploadedPrivateKeyMaterial(parsed.envelope);
 }
 
-async function pickPrivateKeyForSafeStorageImport(): Promise<JsonWebKey> {
+async function pickPrivateKeyForSafeStorageImport(): Promise<PrivateKeyEnvelope> {
   if (isElectronApp()) {
     try {
       return await pickPrivateKeyJwkInElectronNativeDialog();
@@ -148,10 +152,10 @@ export async function importPrivateKeyToSafeStorage(): Promise<UploadedPrivateKe
     throw new Error(FEEDNT_KEY_ALREADY_STORED_MESSAGE);
   }
 
-  const jwk = await pickPrivateKeyForSafeStorageImport();
-  const material = await importUploadedPrivateKeyMaterial(jwk);
+  const envelope = await pickPrivateKeyForSafeStorageImport();
+  const material = importUploadedPrivateKeyMaterial(envelope);
   syncPlatformSafeStorageAuthState(material.keyId);
-  await registerElectronPrivateKey(jwk);
+  await registerElectronPrivateKey(envelope);
   setActivePrivateKeyId(material.keyId);
 
   const cached = getCachedPrivateKeyMaterial();
@@ -178,13 +182,15 @@ export async function generatePrivateKeyToSafeStorage(): Promise<UploadedPrivate
     throw new Error(FEEDNT_KEY_ALREADY_STORED_MESSAGE);
   }
 
-  const keyPair = await generateExtractableEcdhKeyPair();
-  const privateJwk = slimEcPrivateJwk(
-    (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-  );
-  const material = await importUploadedPrivateKeyMaterial(privateJwk);
+  const mlDsaKeyPair = generateMlDsa65KeyPair();
+  const mlKemKeyPair = generateMlKem768KeyPair();
+  const envelope = createPrivateKeyEnvelope({
+    mlDsaPrivateKey: mlDsaKeyPair.mlDsaPrivateKey,
+    mlKemPrivateKey: mlKemKeyPair.mlKemPrivateKey,
+  });
+  const material = importUploadedPrivateKeyMaterial(envelope);
   syncPlatformSafeStorageAuthState(material.keyId);
-  await registerElectronPrivateKey(privateJwk);
+  await registerElectronPrivateKey(envelope);
   setActivePrivateKeyId(material.keyId);
 
   const cached = getCachedPrivateKeyMaterial();
@@ -221,9 +227,10 @@ export async function unlockPrivateKeyMaterialFromSafeStorage(): Promise<Uploade
         return material;
       }
 
-      const jwk = await loadPrivateKeyJwkFromElectronSafeStorage(activeKeyId);
-      if (jwk) {
-        const imported = await importUploadedPrivateKeyMaterial(jwk);
+      const envelope =
+        await loadPrivateKeyJwkFromElectronSafeStorage(activeKeyId);
+      if (envelope) {
+        const imported = importUploadedPrivateKeyMaterial(envelope);
         cachePrivateKeyMaterial(imported);
         return imported;
       }
@@ -244,7 +251,7 @@ export async function unlockPrivateKeyMaterialFromSafeStorage(): Promise<Uploade
     throw new Error(FEEDNT_NO_STORED_PRIVATE_KEY_MESSAGE);
   }
 
-  const material = await materialFromStoredPayload(sole);
+  const material = materialFromStoredPayload(sole);
   cachePrivateKeyMaterial(material);
   return material;
 }
