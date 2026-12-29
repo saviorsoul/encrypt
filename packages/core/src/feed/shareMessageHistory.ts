@@ -4,19 +4,16 @@ import {
   inboxApiItemsToStoredDeliveries,
   type StoredFeedDelivery,
 } from './types.ts';
-import type { KeyManifestRecipientPayload } from '../types/manifest.ts';
+import type {
+  KeyManifestMap,
+  ManifestRecipientKeys,
+} from '../types/manifest.ts';
 import type { KeyManifestLookup } from './access.ts';
-import type { ManifestRecipientKeys } from '../types/manifest.ts';
 
 export type ShareMessageHistoryProgress = {
   done: number;
   total: number;
   currentMessageId: string | null;
-};
-
-export type ShareMessageHistoryRecipient = {
-  keyId: string;
-  publicKey: CryptoKey;
 };
 
 export type ShareMessageHistoryDeps = {
@@ -32,7 +29,7 @@ export type ShareMessageHistoryDeps = {
     onProgress?: (done: number, total: number) => void;
   }) => Promise<void>;
   friendKeyId: string;
-  friendPublicKey: CryptoKey;
+  friendMlKemPublicKey: Uint8Array;
   onProgress?: (progress: ShareMessageHistoryProgress) => void;
 };
 
@@ -58,10 +55,7 @@ async function fetchAuthoredMessagesForShare(
   allDeliveries: StoredFeedDelivery[];
   manifestLookup: KeyManifestLookup;
 }> {
-  const manifestCache = new Map<
-    string,
-    Record<string, KeyManifestRecipientPayload>
-  >();
+  const manifestCache = new Map<string, KeyManifestMap>();
   const rawItems: InboxApiItem[] = [];
   let cursor: string | null | undefined = undefined;
 
@@ -110,7 +104,7 @@ export async function shareMessageHistoryWithFriend(
     recipients: [
       {
         keyId: deps.friendKeyId,
-        publicKey: deps.friendPublicKey,
+        mlKemPublicKey: deps.friendMlKemPublicKey,
       },
     ],
     allDeliveries,

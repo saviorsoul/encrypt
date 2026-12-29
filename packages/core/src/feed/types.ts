@@ -1,3 +1,5 @@
+import type { KeyManifestMap } from '../types/manifest.ts';
+
 export type FeedMessageSortMode = 'shareTime' | 'originalDate' | 'lastComment';
 
 export type StoredMessage = {
@@ -55,16 +57,7 @@ export type InboxApiItem = {
   payload: string;
   createdAt: string;
   lastCommentAt?: string | null;
-  keyManifest: Record<
-    string,
-    {
-      keyId: string;
-      publicKey?: JsonWebKey;
-      iv: string;
-      salt: string;
-      encryptedDek: string;
-    }
-  >;
+  keyManifest: KeyManifestMap;
 };
 
 export function inboxApiItemToStoredDelivery(
