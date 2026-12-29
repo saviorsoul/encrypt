@@ -13,5 +13,10 @@
     "allowImportingTsExtensions": true,
     "types": ["node"]
   },
-  "include": ["src", "src/global.d.ts", "scripts"]
+  "include": [
+    "src",
+    "src/global.d.ts",
+    "../platform/src/global.d.ts",
+    "scripts"
+  ]
 }

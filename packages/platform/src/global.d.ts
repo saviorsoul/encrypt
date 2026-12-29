@@ -1,3 +1,5 @@
+/// <reference types="vite/client" />
+
 import type { PrivateKeySafeStorageBridge } from './types.ts';
 
 declare global {
