@@ -113,7 +113,7 @@ marker line.
 7. Run **20 / 30 / 40** — every request auto-signs. Happy paths return
    **201/200/204**; negative variants return **400**.
 8. Run **50 · Friendships & key distribution** (after 15 — A must be
-   registered): all ten requests green; the test scripts assert the three
+   registered): all eleven requests green; the test scripts assert the three
    key-distribution surfaces and verify B's credential via the helper's
    `/verify`. The folder opens with an idempotent pre-cleanup and closes with
    the unfriend, so it is re-runnable even after an interrupted run.
@@ -142,14 +142,15 @@ with **two identities**: the sender fixture (A) and a friend fixture (B, the
 | 6   | `POST /friendships/requests/accept` | B          | Mutual friendship established                                                                                                                             |
 | 7   | `GET /friendships`                  | A          | **Surface 3**: A's friendship list carries B's full key record                                                                                            |
 | 8   | `POST /verify` (helper)             | —          | B's credential verifies with core's verifier — clients can trust the distributed KEM key                                                                  |
-| 9   | `DELETE /friendships`               | A          | Cleanup — DB clean after a full run (the pre-cleanup covers interrupted runs)                                                                             |
+| 9   | `POST /friendships/history-shared`  | A          | The share-history flow's last step — marks the friendship shared (200 + `messageHistorySharedAt`)                                                         |
+| 10  | `DELETE /friendships`               | A          | Cleanup — DB clean after a full run (the pre-cleanup covers interrupted runs)                                                                             |
 
 Notes:
 
 - The friend's pre-request scripts pass `identity: 'friend'` to the helper,
   which signs (and challenges) as B — same core code path, second key.
 - **Re-running**: the folder opens with an idempotent pre-cleanup (step 0) and
-  closes with step 9, so interrupted runs self-heal — a 409 "already friends"
+  closes with step 10, so interrupted runs self-heal — a 409 "already friends"
   at step 4 can only happen if both cleanups were skipped. B stays registered;
   the registration step upserts.
 - **Regenerating fixtures rotates both identities** — re-import the
@@ -232,7 +233,7 @@ otherwise `verifySignature` will reject it.
 ## Out of scope
 
 The remaining friendship routes (invitation accept-by-token, invitation
-list/remove, request reject, history-shared, mute) are not in the collection —
+list/remove, request reject, mute) are not in the collection —
 drive them manually via the helper's `/sign` endpoint (either identity).
 Invitational-only registration (the friendship precondition, ADR 0022/0028) is
 likewise not covered — folder 50 runs in open mode.

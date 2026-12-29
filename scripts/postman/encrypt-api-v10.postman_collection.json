@@ -1314,7 +1314,29 @@
                   "  () => {",
                   "    pm.expect([200, 201, 400, 401, 403, 404]).to.include(pm.response.code);",
                   "  },",
-                  ");"
+                  ");",
+                  "pm.test('200 responses carry v10 key-manifest shards', () => {",
+                  "  if (pm.response.code !== 200) {",
+                  "    return;",
+                  "  }",
+                  "  const page = pm.response.json();",
+                  "  pm.expect(page.items).to.be.an('array');",
+                  "  for (const item of page.items) {",
+                  "    pm.expect(item.keyManifest, 'keyManifest present').to.be.an('object');",
+                  "    for (const entry of Object.values(item.keyManifest)) {",
+                  "      pm.expect(entry.kemCiphertext, 'kemCiphertext present').to.be.a('string');",
+                  "      pm.expect(entry.kemCiphertext).to.not.be.empty;",
+                  "      pm.expect(entry.keyId).to.be.a('string');",
+                  "      pm.expect(entry.iv).to.be.a('string');",
+                  "      pm.expect(entry.salt).to.be.a('string');",
+                  "      pm.expect(entry.encryptedDek).to.be.a('string');",
+                  "      pm.expect(entry.publicKey, 'no v9 ECDH publicKey').to.be.undefined;",
+                  "    }",
+                  "  }",
+                  "  console.log(",
+                  "    `authored messages: ${page.items.length} items — v10 shards verified`,",
+                  "  );",
+                  "});"
                 ]
               }
             },
@@ -3034,6 +3056,132 @@
                   "    '/verify: credential signature valid — clients can trust the distributed KEM key',",
                   "  );",
                   "});"
+                ]
+              }
+            }
+          ]
+        },
+        {
+          "name": "POST /friendships/history-shared (A marks history shared → 200)",
+          "request": {
+            "method": "POST",
+            "header": [
+              {
+                "key": "Content-Type",
+                "value": "application/json"
+              },
+              {
+                "key": "X-Key-Id",
+                "value": "{{authKeyId}}"
+              },
+              {
+                "key": "X-Public-Key",
+                "value": "{{authPublicKey}}"
+              },
+              {
+                "key": "X-Time-Slot",
+                "value": "{{authTimeSlot}}"
+              },
+              {
+                "key": "X-Nonce",
+                "value": "{{authNonce}}"
+              },
+              {
+                "key": "X-Signature",
+                "value": "{{authSignature}}"
+              }
+            ],
+            "body": {
+              "mode": "raw",
+              "raw": "{\"friendKeyId\": \"{{friendKeyId}}\"}",
+              "options": {
+                "raw": {
+                  "language": "json"
+                }
+              }
+            },
+            "url": {
+              "raw": "{{baseUrl}}/friendships/history-shared",
+              "host": ["{{baseUrl}}"],
+              "path": ["friendships", "history-shared"]
+            },
+            "description": "The client share-history flow's last step (markMessageHistoryShared): A marks its message history as shared with B. Requires the friendship (step 6). Expected: 200 { friendKeyId, messageHistorySharedAt }. The final unfriend removes the mark, so the folder stays re-runnable."
+          },
+          "event": [
+            {
+              "listen": "test",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// @script tests/50-post-history-shared.js",
+                  "pm.test('200 + friendship slice marked shared', () => {",
+                  "  pm.expect(pm.response.code).to.eql(200);",
+                  "  const result = pm.response.json();",
+                  "  pm.expect(result.friendKeyId).to.eql(pm.variables.get('friendKeyId'));",
+                  "  pm.expect(result.messageHistorySharedAt).to.be.a('string');",
+                  "  pm.expect(",
+                  "    Number.isNaN(Date.parse(result.messageHistorySharedAt)),",
+                  "    'messageHistorySharedAt is a valid timestamp',",
+                  "  ).to.be.false;",
+                  "  console.log('history-shared: messageHistorySharedAt set ✓');",
+                  "});"
+                ]
+              }
+            },
+            {
+              "listen": "prerequest",
+              "script": {
+                "type": "text/javascript",
+                "exec": [
+                  "// @script auto-sign-sender.js",
+                  "// Fetch fresh v3 auth headers from the local signing helper at send time.",
+                  "// Start the helper first: node scripts/postman/signing-server.mjs (see scripts/postman/README.md)",
+                  "const signingUrl =",
+                  "  pm.variables.get('signingUrl') || 'http://localhost:7788/sign';",
+                  "const fullUrl = pm.variables.replaceIn(pm.request.url.toString());",
+                  "const method = pm.request.method;",
+                  "let bodyText = '';",
+                  "if (pm.request.body && pm.request.body.mode === 'raw') {",
+                  "  bodyText = pm.variables.replaceIn(pm.request.body.raw || '');",
+                  "}",
+                  "pm.sendRequest(",
+                  "  {",
+                  "    url: signingUrl,",
+                  "    method: 'POST',",
+                  "    header: [{ key: 'Content-Type', value: 'application/json' }],",
+                  "    body: {",
+                  "      mode: 'raw',",
+                  "      raw: JSON.stringify({ url: fullUrl, method, body: bodyText }),",
+                  "    },",
+                  "  },",
+                  "  function (err, res) {",
+                  "    if (err) {",
+                  "      console.error(",
+                  "        'signing helper unreachable — start it: node scripts/postman/signing-server.mjs',",
+                  "      );",
+                  "      return;",
+                  "    }",
+                  "    let h;",
+                  "    try {",
+                  "      h = res.json();",
+                  "    } catch (e) {",
+                  "      console.error('signing helper returned a non-JSON response');",
+                  "      return;",
+                  "    }",
+                  "    if (h.error) {",
+                  "      console.error('signing helper error: ' + h.error);",
+                  "      return;",
+                  "    }",
+                  "    pm.request.headers.upsert({ key: 'X-Key-Id', value: h.keyId });",
+                  "    pm.request.headers.upsert({ key: 'X-Public-Key', value: h.publicKey });",
+                  "    pm.request.headers.upsert({",
+                  "      key: 'X-Time-Slot',",
+                  "      value: String(h.timeSlot),",
+                  "    });",
+                  "    pm.request.headers.upsert({ key: 'X-Nonce', value: h.nonce });",
+                  "    pm.request.headers.upsert({ key: 'X-Signature', value: h.signature });",
+                  "  },",
+                  ");"
                 ]
               }
             }
