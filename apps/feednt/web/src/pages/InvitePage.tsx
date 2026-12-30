@@ -1,10 +1,4 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -20,10 +14,6 @@ import {
 } from '@encrypt/core/invite/invitationLink';
 import { InvitationQrCodeDialog } from '@encrypt/ui/InvitationQrCodeDialog';
 import { GdprConsentCheckbox } from '@encrypt/ui/GdprConsentCheckbox';
-import {
-  formatEcPublicKeyText,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/ecPublicKey';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useFeedApi } from '@feednt/providers/FeedApiProvider.tsx';
 import { resolveDefaultInviteUsername } from '@feednt/lib/defaultInviteUsername.ts';
@@ -78,16 +68,6 @@ async function validateInviterUsername(
   return null;
 }
 
-function formatPublicKeyText(publicKey: { x: string; y: string }): string {
-  const jwk = slimEcPublicJwk({
-    kty: 'EC',
-    crv: 'P-256',
-    x: publicKey.x,
-    y: publicKey.y,
-  });
-  return formatEcPublicKeyText(jwk);
-}
-
 function InvitePageShell({ children }: { children: React.ReactNode }) {
   return (
     <Box
@@ -113,7 +93,6 @@ export function InvitePage() {
   const { addLocalUser, refresh: refreshFeedntUsers } = feedntUsers;
   const keyId = session?.keyId ?? keys.keyId;
   const shareMessageHistory = useBackendShareMessageHistory(keys, keyId);
-  const publicKey = session?.publicKey;
 
   const [step, setStep] = useState<InviteStep>('loading');
   const [loadError, setLoadError] = useState<string | null>(null);
@@ -143,7 +122,7 @@ export function InvitePage() {
     shareMessageHistory.clearError();
     const shared = await shareMessageHistory.shareHistoryWithFriend({
       keyId: invitation.inviterKeyId,
-      publicKey: invitation.inviterPublicKey,
+      mlKemPublicKey: invitation.inviterMlKemPublicKey,
     });
     if (shared) {
       setInviteHistoryShared(true);
@@ -195,19 +174,9 @@ export function InvitePage() {
     };
   }, [api, routeToken]);
 
-  const publicKeyText = useMemo(() => {
-    if (!publicKey) {
-      return '';
-    }
-    return formatPublicKeyText(publicKey);
-  }, [publicKey]);
+  const publicKeyText = session?.mlDsaPublicKey ?? '';
 
-  const inviterPublicKeyText = useMemo(() => {
-    if (!invitation) {
-      return '';
-    }
-    return formatPublicKeyText(invitation.inviterPublicKey);
-  }, [invitation]);
+  const inviterPublicKeyText = invitation?.inviterMlDsaPublicKey ?? '';
 
   const saveInviterLocally = useCallback(async () => {
     if (!invitation) {
@@ -225,10 +194,9 @@ export function InvitePage() {
         ownerKeyId,
         inviterUsername,
         {
-          kty: 'EC',
-          crv: 'P-256',
-          x: invitation.inviterPublicKey.x,
-          y: invitation.inviterPublicKey.y,
+          keyId: invitation.inviterKeyId,
+          mlDsaPublicKey: invitation.inviterMlDsaPublicKey,
+          mlKemPublicKey: invitation.inviterMlKemPublicKey,
         },
         { acceptedInvitationToken: invitation.token },
       );
@@ -253,7 +221,7 @@ export function InvitePage() {
   );
 
   const handleAcceptInvitation = useCallback(async () => {
-    if (!invitation || !keyId || !publicKey) {
+    if (!invitation || !keyId || !session) {
       setAcceptError('Unlock your private key to accept this invitation.');
       return;
     }
@@ -276,17 +244,15 @@ export function InvitePage() {
       const existingLocal = await loadFeedntUserByKeyId(keyId, keyId);
       const username =
         existingLocal?.username ?? (await resolveDefaultInviteUsername(keyId));
-      const publicJwk = slimEcPublicJwk({
-        kty: 'EC',
-        crv: 'P-256',
-        x: publicKey.x,
-        y: publicKey.y,
-      });
 
       const registration = await registerFeedntRecipient(
         keyId,
         username,
-        publicJwk,
+        {
+          keyId,
+          mlDsaPublicKey: session.mlDsaPublicKey,
+          mlKemPublicKey: session.mlKemPublicKey,
+        },
         {
           acceptedInvitationToken: invitation.token,
         },
@@ -336,7 +302,7 @@ export function InvitePage() {
     invitation,
     inviterName,
     keyId,
-    publicKey,
+    session,
     refreshFeedntUsers,
   ]);
 

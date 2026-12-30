@@ -119,9 +119,9 @@ export function useBackendComments(
             threadId,
             access,
             material.keyId,
-            material.ecdhPrivateKey,
+            material.mlKemPrivateKey,
             material.senderPublicKey,
-            material.ecdsaSignPrivateKey,
+            material.mlDsaSignPrivateKey,
             manifestLookup,
           );
           const payload = JSON.parse(payloadJson) as Record<string, unknown>;
@@ -162,7 +162,7 @@ export function useBackendComments(
           comment.messageId,
           access,
           material.keyId,
-          material.ecdhPrivateKey,
+          material.mlKemPrivateKey,
           context.manifestLookup,
         );
       });

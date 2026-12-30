@@ -4,7 +4,8 @@ import { saveFeedntUser } from '@feednt/services/db/storedUsers.ts';
 
 type FriendNameInputProps = {
   friendKeyId: string;
-  publicKey: { x: string; y: string };
+  mlDsaPublicKey: string;
+  mlKemPublicKey: string;
   ownerKeyId: string;
   existingUsernames: string[];
   currentUsername?: string;
@@ -17,7 +18,8 @@ type FriendNameInputProps = {
 
 export function FriendNameInput({
   friendKeyId,
-  publicKey,
+  mlDsaPublicKey,
+  mlKemPublicKey,
   ownerKeyId,
   existingUsernames,
   currentUsername = '',
@@ -30,14 +32,13 @@ export function FriendNameInput({
   const handleSave = useCallback(
     async (name: string) => {
       await saveFeedntUser(ownerKeyId, name, {
-        kty: 'EC',
-        crv: 'P-256',
-        x: publicKey.x,
-        y: publicKey.y,
+        keyId: friendKeyId,
+        mlDsaPublicKey,
+        mlKemPublicKey,
       });
       onSaved({ keyId: friendKeyId, username: name });
     },
-    [friendKeyId, onSaved, ownerKeyId, publicKey.x, publicKey.y],
+    [friendKeyId, onSaved, ownerKeyId, mlDsaPublicKey, mlKemPublicKey],
   );
 
   return (

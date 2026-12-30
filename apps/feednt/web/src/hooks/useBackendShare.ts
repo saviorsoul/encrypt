@@ -72,10 +72,13 @@ async function encryptUploadedKeyShareable(
 ): Promise<CreateShareRequest> {
   const { shareCoreJson, keyManifest } = await buildManifestShareWithAccess(
     shareable.access,
-    material.keyId,
-    material.ecdhPrivateKey,
-    material.senderPublicKey,
-    material.ecdsaSignPrivateKey,
+    {
+      keyId: material.keyId,
+      mlDsaPublicKey: material.senderPublicKey,
+      mlKemPublicKey: material.senderMlKemPublicKey,
+    },
+    material.mlKemPrivateKey,
+    material.mlDsaSignPrivateKey,
     shareable.recipients,
     manifestLookup,
   );
