@@ -35,7 +35,6 @@ import { AcceptInvitationDialog } from '@encrypt/ui/AcceptInvitationDialog';
 import { RemoveInvitationConfirmDialog } from '@encrypt/ui';
 import { FeedntInvitationQrScan } from '@feednt/components/FeedntInvitationQrScan.tsx';
 import { useBackendFriendInvitations } from '@feednt/hooks/useBackendFriendInvitations.ts';
-import { formatEcPublicKeyText } from '@encrypt/core/crypto/ecPublicKey';
 import {
   IdentityDialog,
   useIdentityDialog,
@@ -119,7 +118,8 @@ export function UsersPage() {
       if (friend) {
         return {
           keyId: friend.keyId,
-          publicKey: friend.publicKey,
+          mlDsaPublicKey: friend.mlDsaPublicKey,
+          mlKemPublicKey: friend.mlKemPublicKey,
           label:
             usernameByKeyId[friend.keyId]?.trim() ||
             friend.label ||
@@ -129,10 +129,11 @@ export function UsersPage() {
       const request = friendships.incomingRequests.find(
         (entry) => entry.requesterKeyId === keyId,
       );
-      if (request?.publicKey) {
+      if (request) {
         return {
           keyId,
-          publicKey: request.publicKey,
+          mlDsaPublicKey: request.mlDsaPublicKey,
+          mlKemPublicKey: request.mlKemPublicKey,
           label:
             usernameByKeyId[keyId]?.trim() ||
             formatCommentAuthorLabel(keyId, usernameByKeyId),
@@ -168,7 +169,7 @@ export function UsersPage() {
     const request = friendships.incomingRequests.find(
       (entry) => entry.requesterKeyId === keyId,
     );
-    return request?.publicKey ?? null;
+    return request?.mlDsaPublicKey ?? null;
   }, [friendships.incomingRequests, publicKeyKeyId]);
 
   const qrCodeToken = invitationQrToken;
@@ -217,7 +218,7 @@ export function UsersPage() {
     return {
       keyId: friend.keyId,
       name: usernameByKeyId[friend.keyId]?.trim() || null,
-      publicKey: friend.publicKey,
+      mlKemPublicKey: friend.mlKemPublicKey,
     };
   }, [friendships.friends, shareHistoryKeyId, usernameByKeyId]);
 
@@ -226,13 +227,8 @@ export function UsersPage() {
     usernameByKeyId,
     addLocalUser,
     friendKeyIds: friendships.friendKeyIds,
-    saveLocalUser: async (ownerKeyId, username, publicKey) => {
-      await saveFeedntUser(ownerKeyId, username, {
-        kty: 'EC',
-        crv: 'P-256',
-        x: publicKey.x,
-        y: publicKey.y,
-      });
+    saveLocalUser: async (ownerKeyId, username, user) => {
+      await saveFeedntUser(ownerKeyId, username, user);
     },
     friendshipsLoading: friendships.friendshipsLoading,
     friendshipsError: friendships.friendshipsError,
@@ -263,9 +259,9 @@ export function UsersPage() {
       if (!keys.keyId) {
         return { ok: false };
       }
-      return friendshipRequests.sendRequestByPublicKey(
+      return friendshipRequests.sendRequest(
         keys.keyId,
-        formatEcPublicKeyText(target.publicKey),
+        target.keyId,
         name,
         usernames,
         usernameByKeyId,
@@ -297,37 +293,36 @@ export function UsersPage() {
           return;
         }
 
-        let publicJwk: JsonWebKey;
-        if (storedUser) {
-          publicJwk = storedUser.publicJwk;
+        let mlDsaPublicKey: string;
+        let mlKemPublicKey: string;
+        if (storedUser?.mlDsaPublicKey && storedUser.mlKemPublicKey) {
+          mlDsaPublicKey = storedUser.mlDsaPublicKey;
+          mlKemPublicKey = storedUser.mlKemPublicKey;
         } else {
           const friendshipsList = await api.getFriendships();
           const friend = friendshipsList.find(
             (entry) => entry.friendKeyId === requesterKeyId,
           );
           if (!friend) {
-            setAcceptFriendError('Could not load friend public key.');
+            setAcceptFriendError('Could not load friend keys.');
             await refreshFriendData();
             return;
           }
-          publicJwk = {
-            kty: 'EC',
-            crv: 'P-256',
-            x: friend.publicKey.x,
-            y: friend.publicKey.y,
-          };
+          mlDsaPublicKey = friend.mlDsaPublicKey;
+          mlKemPublicKey = friend.mlKemPublicKey;
         }
 
         try {
-          await saveFeedntUser(keys.keyId, username, publicJwk);
+          await saveFeedntUser(keys.keyId, username, {
+            keyId: requesterKeyId,
+            mlDsaPublicKey,
+            mlKemPublicKey,
+          });
           addLocalUser({ keyId: requesterKeyId, username });
           if (shareHistory) {
             const shared = await shareMessageHistory.shareHistoryWithFriend({
               keyId: requesterKeyId,
-              publicKey: {
-                x: String(publicJwk.x),
-                y: String(publicJwk.y),
-              },
+              mlKemPublicKey,
             });
             if (!shared && shareMessageHistory.error) {
               setAcceptFriendError(shareMessageHistory.error);
@@ -382,14 +377,14 @@ export function UsersPage() {
     navigate(feedDialogRoutes.usersAddFriend());
   }, [friendInvitations, friendshipRequests, navigate]);
 
-  const handleSendRequestByPublicKey = useCallback(
-    async (publicKeyText: string, name: string) => {
+  const handleSendRequest = useCallback(
+    async (keyId: string, name: string) => {
       if (!keys.keyId) {
         return { ok: false };
       }
-      return friendshipRequests.sendRequestByPublicKey(
+      return friendshipRequests.sendRequest(
         keys.keyId,
-        publicKeyText,
+        keyId,
         name,
         usernames,
         usernameByKeyId,
@@ -528,24 +523,20 @@ export function UsersPage() {
                             >
                               {request.requesterKeyId}
                             </Typography>
-                            {request.publicKey ? (
-                              <IconButton
-                                size="small"
-                                aria-label="Show public key"
-                                onClick={() => {
-                                  if (request.publicKey) {
-                                    navigate(
-                                      feedDialogRoutes.usersPublicKey(
-                                        request.requesterKeyId,
-                                      ),
-                                    );
-                                  }
-                                }}
-                                sx={{ flexShrink: 0 }}
-                              >
-                                <KeyOutlinedIcon fontSize="inherit" />
-                              </IconButton>
-                            ) : null}
+                            <IconButton
+                              size="small"
+                              aria-label="Show public key"
+                              onClick={() =>
+                                navigate(
+                                  feedDialogRoutes.usersPublicKey(
+                                    request.requesterKeyId,
+                                  ),
+                                )
+                              }
+                              sx={{ flexShrink: 0 }}
+                            >
+                              <KeyOutlinedIcon fontSize="inherit" />
+                            </IconButton>
                           </Stack>
                         </Box>
                         <Stack
@@ -735,7 +726,8 @@ export function UsersPage() {
                             friendKeyId={friend.keyId}
                             label={friend.label}
                             storedUsername={usernameByKeyId[friend.keyId]}
-                            publicKey={friend.publicKey}
+                            mlDsaPublicKey={friend.mlDsaPublicKey}
+                            mlKemPublicKey={friend.mlKemPublicKey}
                             ownerKeyId={keys.keyId!}
                             existingUsernames={usernames}
                             disabled={friendshipRequests.busy}
@@ -792,7 +784,8 @@ export function UsersPage() {
                               onClick={() =>
                                 identity.openIdentity({
                                   keyId: friend.keyId,
-                                  publicKey: friend.publicKey,
+                                  mlDsaPublicKey: friend.mlDsaPublicKey,
+                                  mlKemPublicKey: friend.mlKemPublicKey,
                                   label:
                                     usernameByKeyId[friend.keyId]?.trim() ||
                                     friend.label ||
@@ -875,7 +868,7 @@ export function UsersPage() {
         onCreateInvitation={(name) =>
           void friendInvitations.createInvitation(name)
         }
-        onSendRequestByPublicKey={handleSendRequestByPublicKey}
+        onSendRequest={handleSendRequest}
       />
 
       <AcceptFriendRequestDialog

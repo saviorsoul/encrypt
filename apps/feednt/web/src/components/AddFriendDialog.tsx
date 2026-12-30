@@ -17,7 +17,7 @@ import { CopiedToClipboardSnackbar } from '@encrypt/ui/CopiedToClipboardSnackbar
 import { useCopiedToClipboardSnackbar } from '@encrypt/ui/useCopiedToClipboardSnackbar';
 import { isFeedInvitationalOnlyEnabled } from '@encrypt/ui';
 
-type AddFriendTab = 'id' | 'publicKey';
+type AddFriendTab = 'id' | 'keyId';
 
 type AddFriendDialogProps = {
   open: boolean;
@@ -35,10 +35,7 @@ type AddFriendDialogProps = {
   onClearRequestError: () => void;
   onCancelInFlight: () => void;
   onCreateInvitation: (name: string) => void;
-  onSendRequestByPublicKey: (
-    publicKey: string,
-    name: string,
-  ) => Promise<{ ok: boolean }>;
+  onSendRequest: (keyId: string, name: string) => Promise<{ ok: boolean }>;
 };
 
 export function AddFriendDialog({
@@ -57,7 +54,7 @@ export function AddFriendDialog({
   onClearRequestError,
   onCancelInFlight,
   onCreateInvitation,
-  onSendRequestByPublicKey,
+  onSendRequest,
 }: AddFriendDialogProps) {
   const [tab, setTab] = useState<AddFriendTab>('id');
   const [invitationName, setInvitationName] = useState('');
@@ -65,7 +62,7 @@ export function AddFriendDialog({
     null,
   );
   const [friendName, setFriendName] = useState('');
-  const [publicKey, setPublicKey] = useState('');
+  const [friendKeyId, setFriendKeyId] = useState('');
   const [qrDialogOpen, setQrDialogOpen] = useState(false);
   const [prevOpen, setPrevOpen] = useState(open);
   const { copyAndNotify, snackbarProps } = useCopiedToClipboardSnackbar();
@@ -77,7 +74,7 @@ export function AddFriendDialog({
       setInvitationName('');
       setInvitationNameError(null);
       setFriendName('');
-      setPublicKey('');
+      setFriendKeyId('');
       setQrDialogOpen(false);
     }
   }
@@ -85,7 +82,7 @@ export function AddFriendDialog({
   const busy = invitationBusy || requestBusy;
   const feedInvitationalOnly = isFeedInvitationalOnlyEnabled();
   const canCreateInvitation = authenticated && isRegistered;
-  const canSendByPublicKey =
+  const canSendRequest =
     authenticated && isRegistered && (!feedInvitationalOnly || hasFriends);
 
   const handleCopyId = useCallback(() => {
@@ -107,15 +104,13 @@ export function AddFriendDialog({
   }, [invitationName, onClearInvitationError, onCreateInvitation]);
 
   const handleSendRequest = useCallback(() => {
-    void onSendRequestByPublicKey(publicKey.trim(), friendName.trim()).then(
-      (result) => {
-        if (result.ok) {
-          setFriendName('');
-          setPublicKey('');
-        }
-      },
-    );
-  }, [friendName, onSendRequestByPublicKey, publicKey]);
+    void onSendRequest(friendKeyId.trim(), friendName.trim()).then((result) => {
+      if (result.ok) {
+        setFriendName('');
+        setFriendKeyId('');
+      }
+    });
+  }, [friendName, onSendRequest, friendKeyId]);
 
   return (
     <Dialog
@@ -148,11 +143,7 @@ export function AddFriendDialog({
               value="id"
               disabled={!canCreateInvitation}
             />
-            <Tab
-              label="Public key"
-              value="publicKey"
-              disabled={!canSendByPublicKey}
-            />
+            <Tab label="Key ID" value="keyId" disabled={!canSendRequest} />
           </Tabs>
 
           {tab === 'id' ? (
@@ -208,26 +199,25 @@ export function AddFriendDialog({
           ) : (
             <Stack spacing={2}>
               <Typography variant="body2" color="text.secondary">
-                Enter a local name and your friend&apos;s public key. An
-                invitation is created on the backend and a friend request is
-                sent.
+                Enter a local name and your friend&apos;s key ID. An invitation
+                is created on the backend and a friend request is sent.
               </Typography>
               {feedInvitationalOnly && !hasFriends ? (
                 <Alert severity="info">
-                  Add or accept a friend before sending requests by public key.
+                  Add or accept a friend before sending requests by key ID.
                 </Alert>
               ) : null}
               <Alert severity="info">
-                This public key must already be registered in the system. Ask
-                your friend to join via an invitation first if they have not
-                signed up yet.
+                This key ID must already be registered in the system. Ask your
+                friend to join via an invitation first if they have not signed
+                up yet.
               </Alert>
               <TextField
                 fullWidth
                 label="Name"
                 placeholder="Friend name"
                 value={friendName}
-                disabled={busy || !canSendByPublicKey}
+                disabled={busy || !canSendRequest}
                 onChange={(event) => {
                   setFriendName(event.target.value);
                   onClearRequestError();
@@ -235,14 +225,12 @@ export function AddFriendDialog({
               />
               <TextField
                 fullWidth
-                multiline
-                minRows={3}
-                label="Public key"
-                placeholder='x;y or {"kty":"EC","crv":"P-256","x":"…","y":"…"}'
-                value={publicKey}
-                disabled={busy || !canSendByPublicKey}
+                label="Key ID"
+                placeholder="Friend's key ID"
+                value={friendKeyId}
+                disabled={busy || !canSendRequest}
                 onChange={(event) => {
-                  setPublicKey(event.target.value);
+                  setFriendKeyId(event.target.value);
                   onClearRequestError();
                 }}
               />
@@ -296,8 +284,8 @@ export function AddFriendDialog({
               variant="contained"
               disabled={
                 busy ||
-                !canSendByPublicKey ||
-                !publicKey.trim() ||
+                !canSendRequest ||
+                !friendKeyId.trim() ||
                 !friendName.trim() ||
                 Boolean(requestError)
               }

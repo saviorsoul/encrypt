@@ -17,7 +17,6 @@ import ExpandMoreOutlinedIcon from '@mui/icons-material/ExpandMoreOutlined';
 import LogoutOutlinedIcon from '@mui/icons-material/LogoutOutlined';
 import PolicyOutlinedIcon from '@mui/icons-material/PolicyOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
-import { formatAuthPublicKeyWire } from '@encrypt/core/crypto/authProof';
 import { CopiedToClipboardSnackbar, TooltipIconWrap } from '@encrypt/ui';
 import { ClearAccountDataDialog } from '@encrypt/ui/ClearAccountDataDialog';
 import { openGdprPage } from '@encrypt/ui/gdprPageHref';
@@ -65,9 +64,7 @@ export function FeedntSettingsMenu() {
   const [personalDataOpen, setPersonalDataOpen] = useState(false);
   const open = anchorEl !== null;
 
-  const publicKeyWire = session?.publicKey
-    ? formatAuthPublicKeyWire(session.publicKey)
-    : null;
+  const publicKeyWire = session?.mlDsaPublicKey ?? null;
 
   const handleOpen = useCallback((event: MouseEvent<HTMLElement>) => {
     setAnchorEl(event.currentTarget);

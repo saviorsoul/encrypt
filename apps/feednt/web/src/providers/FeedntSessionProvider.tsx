@@ -6,12 +6,19 @@ import {
   useState,
   type ReactNode,
 } from 'react';
-import type { AuthPublicKeyCoords } from '@encrypt/core/crypto/authProof';
 import {
   createFeedApiAuthProvider,
   type FeedApiAuthProvider,
 } from '@encrypt/core/api/feedApiAuth';
-import { getCachedPrivateKeyMaterial } from '@encrypt/platform/sessionPrivateKeyStorage';
+import { createFeedApi } from '@encrypt/core/api/feedApi';
+import { registerAccountKeys } from '@encrypt/core/api/registerAccountKeys';
+import { mlDsaPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlKemPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlKem';
+import type { UploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
+import {
+  getCachedPrivateKeyMaterial,
+  clearSessionPrivateKeyMemory,
+} from '@encrypt/platform/sessionPrivateKeyStorage';
 import {
   generatePrivateKeyToSafeStorage,
   importPrivateKeyToSafeStorage,
@@ -20,14 +27,15 @@ import {
 } from '@encrypt/platform/safeStoragePrivateKeyUnlock';
 import { setActivePrivateKeyId } from '@encrypt/platform/activePrivateKeyId';
 import { setPrivateKeySafeStorageAuthState } from '@encrypt/platform/privateKeySafeStorageSession';
-import { getChallengeUrl } from '@feednt/lib/apiBaseUrl.ts';
+import { getChallengeUrl, getApiBaseUrl } from '@feednt/lib/apiBaseUrl.ts';
 import { useFeedntPrivateKey } from '@feednt/hooks/useFeedntPrivateKey.ts';
 import { useFeedntUsers } from '@feednt/hooks/useFeedntUsers.ts';
 import { usePlatformPrivateKey } from '@feednt/providers/PlatformProvider.tsx';
 
 export type FeedntSession = {
   keyId: string;
-  publicKey: AuthPublicKeyCoords;
+  mlDsaPublicKey: string;
+  mlKemPublicKey: string;
   authProvider: FeedApiAuthProvider;
 };
 
@@ -56,9 +64,32 @@ function createSessionFromMaterial(
   );
   return {
     keyId: material.keyId,
-    publicKey: material.publicKey,
+    mlDsaPublicKey: mlDsaPublicKeyToBase64(material.senderPublicKey),
+    mlKemPublicKey: mlKemPublicKeyToBase64(material.senderMlKemPublicKey),
     authProvider,
   };
+}
+
+/**
+ * Key upload (ADR 0028): registration is part of key setup — generate and
+ * import fail closed so the identity always exists in the server directory.
+ * On failure the session memory cache is dropped so a retry starts clean.
+ */
+async function registerSessionKeysWithServer(
+  session: FeedntSession,
+  material: UploadedPrivateKeyMaterial,
+): Promise<void> {
+  try {
+    await registerAccountKeys(
+      createFeedApi({ baseUrl: getApiBaseUrl(), auth: session.authProvider }),
+      material,
+    );
+  } catch (error) {
+    clearSessionPrivateKeyMemory();
+    throw error instanceof Error
+      ? new Error(`Failed to register keys: ${error.message}`)
+      : new Error('Failed to register keys with the server.');
+  }
 }
 
 export function FeedntSessionProvider({ children }: { children: ReactNode }) {
@@ -115,12 +146,14 @@ export function FeedntSessionProvider({ children }: { children: ReactNode }) {
     setSessionError(null);
     try {
       const material = await importPrivateKeyToSafeStorage();
+      const session = createSessionFromMaterial(material);
+      await registerSessionKeysWithServer(session, material);
       setActivePrivateKeyId(material.keyId);
       setPrivateKeySafeStorageAuthState({
         isLoggedIn: true,
         keyId: material.keyId,
       });
-      setSession(createSessionFromMaterial(material));
+      setSession(session);
       return true;
     } catch (error) {
       if (isPrivateKeyImportSelectionCancelled(error)) {
@@ -139,12 +172,14 @@ export function FeedntSessionProvider({ children }: { children: ReactNode }) {
     setSessionError(null);
     try {
       const material = await generatePrivateKeyToSafeStorage();
+      const session = createSessionFromMaterial(material);
+      await registerSessionKeysWithServer(session, material);
       setActivePrivateKeyId(material.keyId);
       setPrivateKeySafeStorageAuthState({
         isLoggedIn: true,
         keyId: material.keyId,
       });
-      setSession(createSessionFromMaterial(material));
+      setSession(session);
       return true;
     } catch (error) {
       const message =

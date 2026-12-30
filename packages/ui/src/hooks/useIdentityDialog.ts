@@ -10,7 +10,11 @@ export type UseIdentityDialogOptions = {
   saveLocalUser: (
     ownerKeyId: string,
     username: string,
-    publicKey: { x: string; y: string },
+    user: {
+      keyId: string;
+      mlDsaPublicKey: string;
+      mlKemPublicKey?: string;
+    },
   ) => Promise<void>;
   friendshipsLoading?: boolean;
   friendshipsError?: string | null;
@@ -160,7 +164,11 @@ export function useIdentityDialog({
       }
       const trimmed = name.trim();
       try {
-        await saveLocalUser(keyId, trimmed, identity.publicKey);
+        await saveLocalUser(keyId, trimmed, {
+          keyId: identity.keyId,
+          mlDsaPublicKey: identity.mlDsaPublicKey,
+          mlKemPublicKey: identity.mlKemPublicKey,
+        });
         addLocalUser({
           keyId: identity.keyId,
           username: trimmed,

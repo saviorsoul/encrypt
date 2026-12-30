@@ -1,10 +1,4 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import {
   Alert,
   Box,
@@ -17,25 +11,19 @@ import {
   Stack,
   Switch,
   TextField,
-  ToggleButton,
-  ToggleButtonGroup,
   Tooltip,
   Typography,
 } from '@mui/material';
 import ChatBubbleOutlineOutlinedIcon from '@mui/icons-material/ChatBubbleOutlineOutlined';
 import CloseIcon from '@mui/icons-material/Close';
 import ShareOutlinedIcon from '@mui/icons-material/ShareOutlined';
-import {
-  formatEcPublicKeyText,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/ecPublicKey';
-import { prettifyJsonText } from '@encrypt/core/utils/prettifyJsonText';
 import { CopiedToClipboardSnackbar } from './CopiedToClipboardSnackbar.tsx';
 import { useCopiedToClipboardSnackbar } from '../hooks/useCopiedToClipboardSnackbar.tsx';
 
 export type IdentityDialogTarget = {
   keyId: string;
-  publicKey: { x: string; y: string };
+  mlDsaPublicKey: string;
+  mlKemPublicKey?: string;
   label: string;
 };
 
@@ -113,22 +101,6 @@ function DeliveryMuteSwitch({
   );
 }
 
-function formatPublicKeyText(
-  publicKey: { x: string; y: string },
-  format: 'xy' | 'json',
-): string {
-  const jwk = slimEcPublicJwk({
-    kty: 'EC',
-    crv: 'P-256',
-    x: publicKey.x,
-    y: publicKey.y,
-  });
-  if (format === 'json') {
-    return prettifyJsonText(JSON.stringify(jwk));
-  }
-  return formatEcPublicKeyText(jwk);
-}
-
 export function IdentityDialog({
   open,
   identity,
@@ -152,7 +124,6 @@ export function IdentityDialog({
   onToggleMessagesMute,
   onToggleSharesMute,
 }: IdentityDialogProps) {
-  const [format, setFormat] = useState<'xy' | 'json'>('xy');
   const [friendName, setFriendName] = useState('');
   const [saveBusy, setSaveBusy] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
@@ -173,7 +144,6 @@ export function IdentityDialog({
   if (open !== prevOpen) {
     setPrevOpen(open);
     if (open) {
-      setFormat('xy');
       setFriendName(existingUsername);
       setSaveBusy(false);
       setSaveError(null);
@@ -214,12 +184,7 @@ export function IdentityDialog({
     }
   }, [sharesMuted, sharesMutedOverride]);
 
-  const publicKeyText = useMemo(() => {
-    if (!identity) {
-      return '';
-    }
-    return formatPublicKeyText(identity.publicKey, format);
-  }, [format, identity]);
+  const keyIdText = identity?.keyId ?? '';
 
   const trimmedName = friendName.trim();
   const nameUnchanged =
@@ -401,19 +366,6 @@ export function IdentityDialog({
               }}
               useFlexGap
             >
-              <ToggleButtonGroup
-                value={format}
-                exclusive
-                onChange={(_, next: 'xy' | 'json' | null) => {
-                  if (next) {
-                    setFormat(next);
-                  }
-                }}
-                size="small"
-              >
-                <ToggleButton value="xy">x;y</ToggleButton>
-                <ToggleButton value="json">JSON</ToggleButton>
-              </ToggleButtonGroup>
               {showMuteControls ? (
                 <Stack direction="row" spacing={1} useFlexGap>
                   {onToggleMessagesMute ? (
@@ -457,14 +409,14 @@ export function IdentityDialog({
             </Stack>
 
             <TextField
-              label="Public key"
-              value={publicKeyText}
+              label="Key ID"
+              value={keyIdText}
               fullWidth
               multiline
-              minRows={format === 'json' ? 6 : 2}
+              minRows={2}
               onClick={() => {
-                if (publicKeyText) {
-                  void copyAndNotify(publicKeyText);
+                if (keyIdText) {
+                  void copyAndNotify(keyIdText);
                 }
               }}
               slotProps={{
@@ -473,28 +425,7 @@ export function IdentityDialog({
                   sx: {
                     fontFamily: 'monospace',
                     fontSize: '0.75rem',
-                    cursor: publicKeyText ? 'pointer' : 'default',
-                  },
-                },
-              }}
-            />
-
-            <TextField
-              label="keyId"
-              value={identity?.keyId ?? ''}
-              fullWidth
-              onClick={() => {
-                if (identity?.keyId) {
-                  void copyAndNotify(identity.keyId);
-                }
-              }}
-              slotProps={{
-                input: {
-                  readOnly: true,
-                  sx: {
-                    fontFamily: 'monospace',
-                    fontSize: '0.75rem',
-                    cursor: identity?.keyId ? 'pointer' : 'default',
+                    cursor: keyIdText ? 'pointer' : 'default',
                   },
                 },
               }}

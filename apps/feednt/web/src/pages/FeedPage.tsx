@@ -46,7 +46,6 @@ import { useFeedntSettings } from '@feednt/providers/FeedntSettingsProvider.tsx'
 import { AddFriendDialog } from '@feednt/components/AddFriendDialog.tsx';
 import { useBackendFriendInvitations } from '@feednt/hooks/useBackendFriendInvitations.ts';
 import { useBackendFriendshipRequests } from '@feednt/hooks/useBackendFriendshipRequests.ts';
-import { formatEcPublicKeyText } from '@encrypt/core/crypto/ecPublicKey';
 import { isUnknownUserKeyIdError } from '@encrypt/core/utils/apiRegistrationError';
 import { isCapacitorApp } from '@encrypt/platform/isCapacitorApp';
 
@@ -114,7 +113,8 @@ export function FeedPage() {
       }
       return {
         keyId: friend.keyId,
-        publicKey: friend.publicKey,
+        mlDsaPublicKey: friend.mlDsaPublicKey,
+        mlKemPublicKey: friend.mlKemPublicKey,
         label:
           usernameByKeyId[friend.keyId]?.trim() || friend.label || friend.keyId,
       };
@@ -127,13 +127,8 @@ export function FeedPage() {
     usernameByKeyId,
     addLocalUser,
     friendKeyIds: friendships.friendKeyIds,
-    saveLocalUser: async (ownerKeyId, username, publicKey) => {
-      await saveFeedntUser(ownerKeyId, username, {
-        kty: 'EC',
-        crv: 'P-256',
-        x: publicKey.x,
-        y: publicKey.y,
-      });
+    saveLocalUser: async (ownerKeyId, username, user) => {
+      await saveFeedntUser(ownerKeyId, username, user);
     },
     friendshipsLoading: friendships.friendshipsLoading,
     friendshipsError: friendships.friendshipsError,
@@ -164,9 +159,9 @@ export function FeedPage() {
       if (!keys.keyId) {
         return { ok: false };
       }
-      return friendshipRequests.sendRequestByPublicKey(
+      return friendshipRequests.sendRequest(
         keys.keyId,
-        formatEcPublicKeyText(target.publicKey),
+        target.keyId,
         name,
         usernames,
         usernameByKeyId,
@@ -401,14 +396,14 @@ export function FeedPage() {
     navigate(feedDialogRoutes.addFriend());
   }, [friendInvitations, friendshipRequests, navigate]);
 
-  const handleSendRequestByPublicKey = useCallback(
-    async (publicKeyText: string, name: string) => {
+  const handleSendRequest = useCallback(
+    async (keyId: string, name: string) => {
       if (!keys.keyId) {
         return { ok: false };
       }
-      return friendshipRequests.sendRequestByPublicKey(
+      return friendshipRequests.sendRequest(
         keys.keyId,
-        publicKeyText,
+        keyId,
         name,
         usernames,
         usernameByKeyId,
@@ -665,7 +660,7 @@ export function FeedPage() {
         onCreateInvitation={(name) =>
           void friendInvitations.createInvitation(name)
         }
-        onSendRequestByPublicKey={handleSendRequestByPublicKey}
+        onSendRequest={handleSendRequest}
       />
 
       <AcceptInvitationDialog

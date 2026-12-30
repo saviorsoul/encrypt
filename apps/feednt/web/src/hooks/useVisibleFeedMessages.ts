@@ -1,7 +1,6 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { StoredMessage } from '@encrypt/core/feed/types';
 import type { useBackendDecrypt } from '@feednt/hooks/useBackendDecrypt.ts';
-import { warmSenderIdentitiesForMessages } from '@feednt/lib/identityFromPayload.ts';
 
 type DecryptFeedContext = Parameters<
   ReturnType<typeof useBackendDecrypt>['decryptDeliveries']
@@ -86,12 +85,7 @@ export function useVisibleFeedMessages({
     let cancelled = false;
     setPreparing(true);
 
-    const newMessages = messages.filter(
-      (message) => !visibleIds.has(message.id),
-    );
-
     void (async () => {
-      await warmSenderIdentitiesForMessages(newMessages);
       if (cancelled) {
         return;
       }

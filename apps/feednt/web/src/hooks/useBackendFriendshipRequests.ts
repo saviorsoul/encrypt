@@ -2,7 +2,6 @@ import { useCallback, useState } from 'react';
 import type { CreateFriendshipRequestResult } from '@encrypt/core/api/feedApi';
 import { useFeedApi } from '@feednt/providers/FeedApiProvider.tsx';
 import { useFeedntSession } from '@feednt/providers/FeedntSessionProvider.tsx';
-import { ensureBackendUserFromPublicKey } from '@feednt/lib/ensureBackendUserFromPublicKey.ts';
 import { friendshipRequestErrorMessage } from '@feednt/lib/friendshipRequestErrors.ts';
 import { saveFeedntUser } from '@feednt/services/db/storedUsers.ts';
 import { saveSentInvitation } from '@feednt/services/db/sentInvitations.ts';
@@ -89,10 +88,10 @@ export function useBackendFriendshipRequests(
     [keys],
   );
 
-  const sendRequestByPublicKey = useCallback(
+  const sendRequest = useCallback(
     async (
       authenticatedKeyId: string,
-      publicKeyText: string,
+      targetKeyId: string,
       username: string,
       existingUsernames: string[],
       usernameByKeyId: Record<string, string>,
@@ -114,19 +113,9 @@ export function useBackendFriendshipRequests(
       setError(null);
       setInfo(null);
       try {
-        const ensured = await ensureBackendUserFromPublicKey(
-          api,
-          publicKeyText,
-        );
-
-        if (ensured.ok === false) {
-          setError(ensured.error);
-          return ensured;
-        }
-
         const nameValidation = validateFriendRequestName(
           trimmedName,
-          ensured.keyId,
+          targetKeyId,
           authenticatedKeyId,
           existingUsernames,
           usernameByKeyId,
@@ -144,17 +133,14 @@ export function useBackendFriendshipRequests(
         );
 
         const outcome = await api.postFriendshipRequest({
-          targetKeyId: ensured.keyId,
+          targetKeyId,
           invitationToken: invitation.token,
         });
 
         await saveFeedntUser(authenticatedKeyId, trimmedName, {
-          kty: 'EC',
-          crv: 'P-256',
-          x: ensured.publicKey.x,
-          y: ensured.publicKey.y,
+          keyId: targetKeyId,
         });
-        onLocalUserSaved?.({ keyId: ensured.keyId, username: trimmedName });
+        onLocalUserSaved?.({ keyId: targetKeyId, username: trimmedName });
 
         if (outcome.status === 'accepted') {
           setInfo('You are already friends with this person.');
@@ -163,7 +149,7 @@ export function useBackendFriendshipRequests(
         }
 
         await onChanged?.();
-        return { ok: true, keyId: ensured.keyId, outcome };
+        return { ok: true, keyId: targetKeyId, outcome };
       } catch (e) {
         const message = friendshipRequestErrorMessage(e);
         setError(message);
@@ -240,7 +226,7 @@ export function useBackendFriendshipRequests(
     busy,
     error,
     info,
-    sendRequestByPublicKey,
+    sendRequest,
     acceptRequest,
     rejectRequest,
     unfriend,

@@ -1,20 +1,16 @@
 import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/jwkThumbprint';
-import {
   loadFeedntUserByUsername,
   saveFeedntUser,
+  type FeedntStoredUserKeys,
 } from '@feednt/services/db/storedUsers.ts';
 
-export type FeedLabRegisteredUser = {
+export type FeedntRegisteredUser = {
   keyId: string;
   username: string;
-  publicKey: { x: string; y: string };
 };
 
-export type RegisterFeedLabRecipientResult =
-  | { status: 'registered'; keyId: string; user: FeedLabRegisteredUser }
+export type RegisterFeedntRecipientResult =
+  | { status: 'registered'; keyId: string; user: FeedntRegisteredUser }
   | {
       status: 'already_saved';
       keyId: string;
@@ -28,38 +24,24 @@ function isUserAlreadyExistsError(message: string): boolean {
 
 export { isUserAlreadyExistsError };
 
-export type RegisterFeedLabRecipientOptions = {
+export type RegisterFeedntRecipientOptions = {
   acceptedInvitationToken?: string;
 };
 
 export async function registerFeedntRecipient(
   ownerKeyId: string,
   username: string,
-  publicJwk: JsonWebKey,
-  options?: RegisterFeedLabRecipientOptions,
-): Promise<RegisterFeedLabRecipientResult> {
+  user: FeedntStoredUserKeys,
+  options?: RegisterFeedntRecipientOptions,
+): Promise<RegisterFeedntRecipientResult> {
   const trimmedName = username.trim();
-  const slimJwk = slimEcPublicJwk(publicJwk);
-  const keyId = await ecPublicJwkThumbprintSha256(slimJwk);
-  const x = slimJwk.x;
-  const y = slimJwk.y;
-
-  if (!x || !y) {
-    return { status: 'error', message: 'Public key must include x and y.' };
-  }
-
-  const user: FeedLabRegisteredUser = {
-    keyId,
-    username: trimmedName,
-    publicKey: { x, y },
-  };
 
   const existing = await loadFeedntUserByUsername(ownerKeyId, trimmedName);
   if (existing) {
-    if (existing.keyId === keyId) {
+    if (existing.keyId === user.keyId) {
       return {
         status: 'already_saved',
-        keyId,
+        keyId: user.keyId,
         username: existing.username,
       };
     }
@@ -69,8 +51,12 @@ export async function registerFeedntRecipient(
     };
   }
 
-  await saveFeedntUser(ownerKeyId, trimmedName, slimJwk, {
+  await saveFeedntUser(ownerKeyId, trimmedName, user, {
     acceptedInvitationToken: options?.acceptedInvitationToken,
   });
-  return { status: 'registered', keyId, user };
+  return {
+    status: 'registered',
+    keyId: user.keyId,
+    user: { keyId: user.keyId, username: trimmedName },
+  };
 }
