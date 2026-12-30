@@ -6,7 +6,8 @@ type FriendNameFieldProps = {
   friendKeyId: string;
   label: string;
   storedUsername?: string;
-  publicKey: { x: string; y: string };
+  mlDsaPublicKey: string;
+  mlKemPublicKey: string;
   ownerKeyId: string;
   existingUsernames: string[];
   disabled?: boolean;
@@ -17,7 +18,8 @@ export function FriendNameField({
   friendKeyId,
   label,
   storedUsername,
-  publicKey,
+  mlDsaPublicKey,
+  mlKemPublicKey,
   ownerKeyId,
   existingUsernames,
   disabled = false,
@@ -39,7 +41,8 @@ export function FriendNameField({
     return (
       <FriendNameInput
         friendKeyId={friendKeyId}
-        publicKey={publicKey}
+        mlDsaPublicKey={mlDsaPublicKey}
+        mlKemPublicKey={mlKemPublicKey}
         ownerKeyId={ownerKeyId}
         existingUsernames={existingUsernames}
         currentUsername={storedUsername ?? ''}

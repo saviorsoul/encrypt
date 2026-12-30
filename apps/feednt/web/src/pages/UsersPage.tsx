@@ -378,13 +378,13 @@ export function UsersPage() {
   }, [friendInvitations, friendshipRequests, navigate]);
 
   const handleSendRequest = useCallback(
-    async (keyId: string, name: string) => {
+    async (targetKeyId: string, name: string) => {
       if (!keys.keyId) {
         return { ok: false };
       }
       return friendshipRequests.sendRequest(
         keys.keyId,
-        keyId,
+        targetKeyId,
         name,
         usernames,
         usernameByKeyId,

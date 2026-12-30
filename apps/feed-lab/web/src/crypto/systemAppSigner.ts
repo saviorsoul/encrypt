@@ -14,11 +14,11 @@ import {
   type FeedLabBridgeOracleOp,
   type FeedLabBridgePairing,
 } from '@encrypt/core/feed/feedLabBridge';
-import type { AuthPublicKeyCoords } from '@encrypt/core/crypto/authProof';
 import {
   decryptFeedBridgeSessionPayload,
   type FeedBridgeEncryptedStorageRecord,
 } from '@encrypt/core/feed/feedLabBridgeSessionCrypto';
+import { mlKemPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlKem';
 import {
   buildFeedLabBridgeCallbackBaseUrl,
   buildFeedLabPairCallbackBaseUrl,
@@ -40,7 +40,7 @@ import {
   createBridgeSessionKey,
   getBridgeSessionKeyId,
   getBridgeSessionPrivateKey,
-  getBridgeSessionPublicJwk,
+  getBridgeSessionMlKemPublicKeyBase64,
   requireBridgeSessionKey,
   clearBridgeSessionKey,
 } from '@lab/crypto/bridgeSessionKey.ts';
@@ -293,7 +293,11 @@ async function decryptBridgeStorageRecord<T>(
       'Bridge session key changed. Reconnect the Encrypt app and try again.',
     );
   }
-  return decryptFeedBridgeSessionPayload<T>(privateKey, record.envelope);
+  return decryptFeedBridgeSessionPayload<T>(
+    record.sessionKeyId,
+    privateKey,
+    record.envelope,
+  );
 }
 
 export function getSystemAppPairing(): FeedLabBridgePairing | null {
@@ -316,10 +320,10 @@ type PendingPairNotification = {
   error?: string;
 };
 
-function bridgeSessionPublicJwkHasKty(
-  jwk: JsonWebKey | null | undefined,
+function bridgeSessionPublicKeyPresent(
+  publicKeyBase64: string | null | undefined,
 ): boolean {
-  return Boolean(jwk && typeof jwk === 'object' && 'kty' in jwk);
+  return typeof publicKeyBase64 === 'string' && publicKeyBase64.length > 0;
 }
 
 function mergeLocalBridgeSessionIntoPairing(
@@ -327,18 +331,18 @@ function mergeLocalBridgeSessionIntoPairing(
 ): FeedLabBridgePairing {
   if (
     pairing.bridgeSessionKeyId &&
-    bridgeSessionPublicJwkHasKty(pairing.bridgeSessionPublicJwk)
+    bridgeSessionPublicKeyPresent(pairing.bridgeSessionMlKemPublicKey)
   ) {
     return pairing;
   }
 
   const sessionKeyId = getBridgeSessionKeyId();
-  const publicJwk = getBridgeSessionPublicJwk();
-  if (sessionKeyId && publicJwk && bridgeSessionPublicJwkHasKty(publicJwk)) {
+  const publicKeyBase64 = getBridgeSessionMlKemPublicKeyBase64();
+  if (sessionKeyId && publicKeyBase64) {
     return {
       ...pairing,
       bridgeSessionKeyId: sessionKeyId,
-      bridgeSessionPublicJwk: publicJwk,
+      bridgeSessionMlKemPublicKey: publicKeyBase64,
     };
   }
 
@@ -528,9 +532,10 @@ export function handleBridgeStorageEvent(event: StorageEvent): void {
 export function handlePairCallback(params: {
   session: string;
   keyId: string;
-  publicKey: AuthPublicKeyCoords;
+  mlDsaPublicKey: string;
+  mlKemPublicKey: string;
   bridgeSessionKeyId?: string;
-  bridgeSessionPublicJwk?: JsonWebKey;
+  bridgeSessionMlKemPublicKey?: string;
   error?: string;
 }): void {
   const pairing: FeedLabBridgePairing | undefined = params.error
@@ -538,12 +543,15 @@ export function handlePairCallback(params: {
     : mergeLocalBridgeSessionIntoPairing({
         sessionId: params.session,
         keyId: params.keyId,
-        publicKey: params.publicKey,
+        mlDsaPublicKey: params.mlDsaPublicKey,
+        mlKemPublicKey: params.mlKemPublicKey,
         origin: window.location.origin,
         bridgeSessionKeyId:
           getBridgeSessionKeyId() ?? params.bridgeSessionKeyId ?? '',
-        bridgeSessionPublicJwk:
-          getBridgeSessionPublicJwk() ?? params.bridgeSessionPublicJwk ?? {},
+        bridgeSessionMlKemPublicKey:
+          getBridgeSessionMlKemPublicKeyBase64() ??
+          params.bridgeSessionMlKemPublicKey ??
+          '',
       });
 
   if (pendingPair?.sessionId === params.session) {
@@ -555,7 +563,7 @@ export function handlePairCallback(params: {
       reject(new Error(params.error));
       return;
     }
-    if (!pairing?.keyId || !pairing.publicKey.x || !pairing.publicKey.y) {
+    if (!pairing?.keyId || !pairing.mlDsaPublicKey || !pairing.mlKemPublicKey) {
       reject(new Error('Encrypt app returned an incomplete pairing result.'));
       return;
     }
@@ -619,7 +627,9 @@ export async function pairWithSystemApp(): Promise<FeedLabBridgePairing> {
     session: sessionId,
     callback,
     bridgeSessionKeyId: bridgeSession.sessionKeyId,
-    bridgeSessionPublicJwk: bridgeSession.publicJwk,
+    bridgeSessionMlKemPublicKey: mlKemPublicKeyToBase64(
+      bridgeSession.mlKemPublicKey,
+    ),
   });
 
   return markBridgeCancellationAsHandled(
@@ -715,7 +725,9 @@ export async function requestBridgeOracle<T>(
     requestId,
     op,
     bridgeSessionKeyId: bridgeSession.sessionKeyId,
-    bridgeSessionPublicJwk: bridgeSession.publicJwk,
+    bridgeSessionMlKemPublicKey: mlKemPublicKeyToBase64(
+      bridgeSession.mlKemPublicKey,
+    ),
     payload,
     origin: pairing.origin,
     callback,

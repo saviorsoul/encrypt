@@ -17,7 +17,6 @@ import ExpandMoreOutlinedIcon from '@mui/icons-material/ExpandMoreOutlined';
 import LogoutOutlinedIcon from '@mui/icons-material/LogoutOutlined';
 import PolicyOutlinedIcon from '@mui/icons-material/PolicyOutlined';
 import SettingsOutlinedIcon from '@mui/icons-material/SettingsOutlined';
-import { formatAuthPublicKeyWire } from '@encrypt/core/crypto/authProof';
 import { CopiedToClipboardSnackbar, TooltipIconWrap } from '@encrypt/ui';
 import { ClearAccountDataDialog } from '@encrypt/ui/ClearAccountDataDialog';
 import { openGdprPage } from '@encrypt/ui/gdprPageHref';
@@ -71,9 +70,7 @@ export function FeedLabSettingsMenu() {
   const [personalDataOpen, setPersonalDataOpen] = useState(false);
   const open = anchorEl !== null;
 
-  const publicKeyWire = keys.publicKey
-    ? formatAuthPublicKeyWire(keys.publicKey)
-    : null;
+  const publicKeyWire = keys.mlDsaPublicKey;
 
   const handleOpen = useCallback((event: React.MouseEvent<HTMLElement>) => {
     setAnchorEl(event.currentTarget);

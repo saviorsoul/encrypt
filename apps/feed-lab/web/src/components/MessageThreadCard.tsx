@@ -42,7 +42,6 @@ import {
   COMMENTS_PANEL_CONTENT_GROW_MS,
 } from '@lab/lib/commentsPanelTiming.ts';
 import {
-  getCachedSenderIdentityFromCorePayload,
   getCommentAuthorIdentityFromPayload,
   getSenderIdentityFromCorePayload,
   getSharerIdentityFromSharePayload,
@@ -105,22 +104,6 @@ type MessageThreadCardProps = {
 
 const REDACTED_PREVIEW_WORDS = 24;
 const REDACTED_COMMENT_WORDS = 12;
-
-function createInitialSenderState(
-  payload: string,
-  usernameByKeyId: Record<string, string>,
-): { identity: FeedIdentity | null; label: string | null } {
-  const cached = getCachedSenderIdentityFromCorePayload(payload);
-  if (cached === undefined) {
-    return { identity: null, label: null };
-  }
-  return {
-    identity: cached,
-    label: cached
-      ? formatCommentAuthorLabel(cached.keyId, usernameByKeyId)
-      : null,
-  };
-}
 
 function getFriendDeliveryMute(
   getFriendMute: MessageThreadCardProps['getFriendMute'],
@@ -252,11 +235,16 @@ export const MessageThreadCard = memo(function MessageThreadCard({
   onCommentPosted,
   instantCollapseTransition = false,
 }: MessageThreadCardProps) {
-  const [senderIdentity, setSenderIdentity] = useState<FeedIdentity | null>(
-    () => createInitialSenderState(message.payload, usernameByKeyId).identity,
+  const senderIdentity = useMemo(
+    () => getSenderIdentityFromCorePayload(message.payload),
+    [message.payload],
   );
-  const [senderLabel, setSenderLabel] = useState<string | null>(
-    () => createInitialSenderState(message.payload, usernameByKeyId).label,
+  const senderLabel = useMemo(
+    () =>
+      senderIdentity
+        ? formatCommentAuthorLabel(senderIdentity.keyId, usernameByKeyId)
+        : null,
+    [senderIdentity, usernameByKeyId],
   );
   const [sharerIdentity, setSharerIdentity] = useState<FeedIdentity | null>(
     null,
@@ -278,34 +266,6 @@ export const MessageThreadCard = memo(function MessageThreadCard({
   const handleToggle = useCallback(() => {
     onToggleMessage(message.id);
   }, [message.id, onToggleMessage]);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    const applyIdentity = (identity: FeedIdentity | null) => {
-      if (cancelled) {
-        return;
-      }
-      setSenderIdentity(identity);
-      setSenderLabel(
-        identity
-          ? formatCommentAuthorLabel(identity.keyId, usernameByKeyId)
-          : null,
-      );
-    };
-
-    const cached = getCachedSenderIdentityFromCorePayload(message.payload);
-    if (cached !== undefined) {
-      applyIdentity(cached);
-      return;
-    }
-
-    void getSenderIdentityFromCorePayload(message.payload).then(applyIdentity);
-
-    return () => {
-      cancelled = true;
-    };
-  }, [message.payload, usernameByKeyId]);
 
   useEffect(() => {
     if (!viewerKeyId) {
@@ -330,7 +290,7 @@ export const MessageThreadCard = memo(function MessageThreadCard({
         return;
       }
 
-      const identity = await getSharerIdentityFromSharePayload(
+      const identity = getSharerIdentityFromSharePayload(
         access.deliveryCorePayloadJson,
       );
       if (cancelled) {
@@ -373,7 +333,7 @@ export const MessageThreadCard = memo(function MessageThreadCard({
     markInteracted();
     onOpenIdentity({
       keyId: senderIdentity.keyId,
-      publicKey: senderIdentity.publicKey,
+      mlDsaPublicKey: senderIdentity.mlDsaPublicKey,
       label: senderLabel ?? senderIdentity.keyId,
     });
   }, [markInteracted, onOpenIdentity, senderIdentity, senderLabel]);
@@ -385,7 +345,7 @@ export const MessageThreadCard = memo(function MessageThreadCard({
     markInteracted();
     onOpenIdentity({
       keyId: resolvedSharerIdentity.keyId,
-      publicKey: resolvedSharerIdentity.publicKey,
+      mlDsaPublicKey: resolvedSharerIdentity.mlDsaPublicKey,
       label: resolvedSharerLabel ?? resolvedSharerIdentity.keyId,
     });
   }, [
@@ -981,31 +941,17 @@ const CommentRow = memo(function CommentRow({
   viewerKeyId: string | null;
   onOpenIdentity: (identity: IdentityDialogTarget) => void;
 }) {
-  const [authorIdentity, setAuthorIdentity] = useState<FeedIdentity | null>(
-    null,
+  const authorIdentity = useMemo(
+    () => getCommentAuthorIdentityFromPayload(comment.payload),
+    [comment.payload],
   );
-  const [authorLabel, setAuthorLabel] = useState<string | null>(null);
-
-  useEffect(() => {
-    let cancelled = false;
-
-    void getCommentAuthorIdentityFromPayload(comment.payload).then(
-      (identity) => {
-        if (!cancelled) {
-          setAuthorIdentity(identity);
-          setAuthorLabel(
-            identity
-              ? formatCommentAuthorLabel(identity.keyId, usernameByKeyId)
-              : null,
-          );
-        }
-      },
-    );
-
-    return () => {
-      cancelled = true;
-    };
-  }, [comment.payload, usernameByKeyId]);
+  const authorLabel = useMemo(
+    () =>
+      authorIdentity
+        ? formatCommentAuthorLabel(authorIdentity.keyId, usernameByKeyId)
+        : null,
+    [authorIdentity, usernameByKeyId],
+  );
 
   const authorKeyId = authorIdentity?.keyId ?? null;
   const isOwnComment =
@@ -1017,7 +963,7 @@ const CommentRow = memo(function CommentRow({
     }
     onOpenIdentity({
       keyId: authorIdentity.keyId,
-      publicKey: authorIdentity.publicKey,
+      mlDsaPublicKey: authorIdentity.mlDsaPublicKey,
       label: authorLabel ?? authorIdentity.keyId,
     });
   }, [authorIdentity, authorLabel, onOpenIdentity]);

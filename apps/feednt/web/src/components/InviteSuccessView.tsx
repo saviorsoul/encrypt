@@ -12,6 +12,7 @@ import { useCopiedToClipboardSnackbar } from '@encrypt/ui/useCopiedToClipboardSn
 
 type InviteSuccessViewProps = {
   inviterName: string;
+  keyId: string;
   publicKeyText: string;
   variant?: 'accepted' | 'alreadyFriends';
   onOpenFeed: () => void;
@@ -23,6 +24,7 @@ type InviteSuccessViewProps = {
 
 export function InviteSuccessView({
   inviterName,
+  keyId,
   publicKeyText,
   variant = 'accepted',
   onOpenFeed,
@@ -32,6 +34,11 @@ export function InviteSuccessView({
   historyShared = false,
 }: InviteSuccessViewProps) {
   const { copyAndNotify, snackbarProps } = useCopiedToClipboardSnackbar();
+
+  const handleCopyKeyId = () => {
+    if (!keyId) return;
+    void copyAndNotify(keyId);
+  };
 
   const handleCopyPublicKey = () => {
     if (!publicKeyText) return;
@@ -72,8 +79,25 @@ export function InviteSuccessView({
           align="center"
           sx={{ width: '100%' }}
         >
-          Copy your public key below if you want to share it with someone.
+          Copy your key ID and public key below if you want to share them with
+          someone.
         </Typography>
+        <TextField
+          label="Your key ID"
+          value={keyId}
+          fullWidth
+          onClick={handleCopyKeyId}
+          slotProps={{
+            input: {
+              readOnly: true,
+              sx: {
+                fontFamily: 'monospace',
+                fontSize: '0.75rem',
+                cursor: keyId ? 'pointer' : 'default',
+              },
+            },
+          }}
+        />
         <TextField
           label="Your public key"
           value={publicKeyText}
@@ -107,6 +131,14 @@ export function InviteSuccessView({
                   : 'Share my past messages'}
               </Button>
             ) : null}
+            <Button
+              variant="outlined"
+              fullWidth
+              disabled={!keyId}
+              onClick={handleCopyKeyId}
+            >
+              Copy key ID
+            </Button>
             <Button
               variant="outlined"
               fullWidth

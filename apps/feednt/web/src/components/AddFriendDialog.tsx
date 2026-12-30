@@ -35,7 +35,10 @@ type AddFriendDialogProps = {
   onClearRequestError: () => void;
   onCancelInFlight: () => void;
   onCreateInvitation: (name: string) => void;
-  onSendRequest: (keyId: string, name: string) => Promise<{ ok: boolean }>;
+  onSendRequest: (
+    targetKeyId: string,
+    name: string,
+  ) => Promise<{ ok: boolean }>;
 };
 
 export function AddFriendDialog({

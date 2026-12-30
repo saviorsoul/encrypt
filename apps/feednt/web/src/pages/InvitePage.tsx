@@ -365,6 +365,7 @@ export function InvitePage() {
       <InvitePageShell>
         <InviteSuccessView
           inviterName={inviterDisplayLabel}
+          keyId={keyId ?? ''}
           publicKeyText={publicKeyText}
           variant={successVariant}
           onOpenFeed={() => navigate('/feed')}
@@ -416,8 +417,8 @@ export function InvitePage() {
           </Typography>
           <Typography variant="body2" color="text.secondary" align="center">
             {keyId
-              ? 'Verify the public key below, then accept with your key in this app.'
-              : 'Verify the public key below, then generate a new key pair or import an existing private key into secure storage.'}
+              ? 'Verify the key ID and public key below, then accept with your key in this app.'
+              : 'Verify the key ID and public key below, then generate a new key pair or import an existing private key into secure storage.'}
           </Typography>
 
           {routeToken?.trim() ? (
@@ -430,6 +431,18 @@ export function InvitePage() {
               Show QR code
             </Button>
           ) : null}
+
+          <TextField
+            label="Inviter key ID"
+            value={invitation?.inviterKeyId ?? ''}
+            fullWidth
+            slotProps={{
+              input: {
+                readOnly: true,
+                sx: { fontFamily: 'monospace', fontSize: '0.75rem' },
+              },
+            }}
+          />
 
           <TextField
             label="Inviter public key"

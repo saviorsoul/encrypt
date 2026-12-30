@@ -1,16 +1,12 @@
 import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/jwkThumbprint';
-import {
   loadFeedLabUserByUsername,
   saveFeedLabUser,
+  type FeedLabStoredUserKeys,
 } from '@lab/services/db/storedUsers.ts';
 
 export type FeedLabRegisteredUser = {
   keyId: string;
   username: string;
-  publicKey: { x: string; y: string };
 };
 
 export type RegisterFeedLabRecipientResult =
@@ -35,31 +31,17 @@ export type RegisterFeedLabRecipientOptions = {
 export async function registerFeedLabRecipient(
   ownerKeyId: string,
   username: string,
-  publicJwk: JsonWebKey,
+  user: FeedLabStoredUserKeys,
   options?: RegisterFeedLabRecipientOptions,
 ): Promise<RegisterFeedLabRecipientResult> {
   const trimmedName = username.trim();
-  const slimJwk = slimEcPublicJwk(publicJwk);
-  const keyId = await ecPublicJwkThumbprintSha256(slimJwk);
-  const x = slimJwk.x;
-  const y = slimJwk.y;
-
-  if (!x || !y) {
-    return { status: 'error', message: 'Public key must include x and y.' };
-  }
-
-  const user: FeedLabRegisteredUser = {
-    keyId,
-    username: trimmedName,
-    publicKey: { x, y },
-  };
 
   const existing = await loadFeedLabUserByUsername(ownerKeyId, trimmedName);
   if (existing) {
-    if (existing.keyId === keyId) {
+    if (existing.keyId === user.keyId) {
       return {
         status: 'already_saved',
-        keyId,
+        keyId: user.keyId,
         username: existing.username,
       };
     }
@@ -69,8 +51,12 @@ export async function registerFeedLabRecipient(
     };
   }
 
-  await saveFeedLabUser(ownerKeyId, trimmedName, slimJwk, {
+  await saveFeedLabUser(ownerKeyId, trimmedName, user, {
     acceptedInvitationToken: options?.acceptedInvitationToken,
   });
-  return { status: 'registered', keyId, user };
+  return {
+    status: 'registered',
+    keyId: user.keyId,
+    user: { keyId: user.keyId, username: trimmedName },
+  };
 }

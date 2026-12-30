@@ -16,7 +16,7 @@ import {
   isShareRecipientsAlreadyHaveAccessMessage,
 } from '@encrypt/core/feed/shareAccess';
 import type { ManifestRecipientKeys } from '@encrypt/core/types/manifest';
-import { jwkWithoutKeyOps } from '@encrypt/core/crypto/ecdhKeys';
+import { mlKemPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlKem';
 import { MAX_SHARE_BATCH_SIZE } from '@encrypt/core/constants/shareLimits';
 import { useFeedApi } from '@lab/providers/FeedApiProvider.tsx';
 import type { usePrivateKeySession } from '@lab/hooks/usePrivateKeySession.ts';
@@ -97,14 +97,10 @@ async function encryptSystemShareable(
 
   const encrypted = await keys.systemEncryptShare({
     access,
-    recipients: await Promise.all(
-      recipients.map(async (recipient) => ({
-        keyId: recipient.keyId,
-        publicJwk: jwkWithoutKeyOps(
-          await crypto.subtle.exportKey('jwk', recipient.publicKey),
-        ),
-      })),
-    ),
+    recipients: recipients.map((recipient) => ({
+      keyId: recipient.keyId,
+      mlKemPublicKey: mlKemPublicKeyToBase64(recipient.mlKemPublicKey),
+    })),
     manifestEntries,
   });
 
@@ -121,10 +117,13 @@ async function encryptUploadedKeyShareable(
 ): Promise<CreateShareRequest> {
   const { shareCoreJson, keyManifest } = await buildManifestShareWithAccess(
     shareable.access,
-    material.keyId,
-    material.ecdhPrivateKey,
-    material.senderPublicKey,
-    material.ecdsaSignPrivateKey,
+    {
+      keyId: material.keyId,
+      mlDsaPublicKey: material.senderPublicKey,
+      mlKemPublicKey: material.senderMlKemPublicKey,
+    },
+    material.mlKemPrivateKey,
+    material.mlDsaSignPrivateKey,
     shareable.recipients,
     manifestLookup,
   );
