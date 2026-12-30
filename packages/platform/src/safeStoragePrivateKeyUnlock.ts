@@ -97,6 +97,59 @@ export async function hasStoredPrivateKeyInSafeStorage(): Promise<boolean> {
   return storedKeyIds.length > 0;
 }
 
+export type ObsoleteStoredPrivateKey = {
+  keyId: string;
+  keyText: string | null;
+};
+
+/**
+ * Stored keys this app version cannot use: pre-v10 or unparseable envelopes,
+ * and blobs that fail to decrypt. Obsolete keys block sole-key unlock; the
+ * Download-or-Skip dialog removes them (both options delete).
+ */
+export async function listObsoleteStoredPrivateKeys(): Promise<
+  ObsoleteStoredPrivateKey[]
+> {
+  const bridge = getSafeStorageDiscoveryBridge();
+  if (!bridge?.listStoredKeys) {
+    return [];
+  }
+
+  const stored = await bridge.listStoredKeys();
+  const obsolete: ObsoleteStoredPrivateKey[] = [];
+  for (const entry of stored) {
+    const unusable =
+      entry.jwkText === null ||
+      parsePrivateKeyEnvelopeText(entry.jwkText).ok === false;
+    if (unusable) {
+      obsolete.push({ keyId: entry.keyId, keyText: entry.jwkText });
+    }
+  }
+  return obsolete;
+}
+
+export async function getStoredPrivateKeyText(
+  keyId: string,
+): Promise<string | null> {
+  const bridge = getSafeStorageDiscoveryBridge();
+  if (!bridge?.listStoredKeys) {
+    return null;
+  }
+
+  const stored = await bridge.listStoredKeys();
+  return stored.find((entry) => entry.keyId === keyId)?.jwkText ?? null;
+}
+
+export async function deleteStoredPrivateKey(keyId: string): Promise<void> {
+  const bridge = getSafeStorageDiscoveryBridge();
+  if (!bridge?.deletePrivateKey) {
+    throw new Error(
+      'Removing a stored private key is not available on this platform.',
+    );
+  }
+  await bridge.deletePrivateKey(keyId);
+}
+
 function getSafeStorageDiscoveryBridge():
   | PrivateKeySafeStorageBridge
   | undefined {
