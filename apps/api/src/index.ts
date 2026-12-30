@@ -9,7 +9,7 @@ const app = createApp();
 if (!config.feedInvitationalOnly) {
   logger.warn(
     { feedInvitationalOnly: false },
-    'API running in open mode: authenticated keys are auto-registered without invitation',
+    'API running in open mode: key registration requires no prior friendship',
   );
 }
 
