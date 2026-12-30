@@ -10,13 +10,20 @@ import Stack from '@mui/material/Stack';
 import Typography from '@mui/material/Typography';
 import { Navigate, useNavigate } from 'react-router-dom';
 import { generatePrivateKeyDownloadFile } from '@encrypt/core/crypto/privateKeyDownload';
-import { hasStoredPrivateKeyInSafeStorage } from '@encrypt/platform/safeStoragePrivateKeyUnlock';
+import { saveTextFileWithConfirmation } from '@encrypt/core/utils/downloadJson';
+import {
+  deleteStoredPrivateKey,
+  hasStoredPrivateKeyInSafeStorage,
+  listObsoleteStoredPrivateKeys,
+  type ObsoleteStoredPrivateKey,
+} from '@encrypt/platform/safeStoragePrivateKeyUnlock';
 import { AcceptInvitationDialog } from '@encrypt/ui/AcceptInvitationDialog';
 import { CopiedToClipboardSnackbar } from '@encrypt/ui/CopiedToClipboardSnackbar';
 import { GdprConsentCheckbox } from '@encrypt/ui/GdprConsentCheckbox';
 import { feedAppBackgroundSx } from '@encrypt/ui/feedTheme';
 import { isFeedInvitationalOnlyEnabled } from '@encrypt/ui';
 import { FeedntInvitationQrScan } from '@feednt/components/FeedntInvitationQrScan.tsx';
+import { StoredKeyRemovalDialog } from '@feednt/components/StoredKeyRemovalDialog.tsx';
 import { useFeedntSession } from '@feednt/providers/FeedntSessionProvider.tsx';
 
 const DEFAULT_KEY_USERNAME = 'my';
@@ -40,6 +47,12 @@ export function LoginPage() {
     'success' | 'warning'
   >('success');
   const [downloadSnackbarKey, setDownloadSnackbarKey] = useState(0);
+  const [obsoleteKeys, setObsoleteKeys] = useState<ObsoleteStoredPrivateKey[]>(
+    [],
+  );
+  const [obsoleteIndex, setObsoleteIndex] = useState(0);
+  const [triageBusy, setTriageBusy] = useState(false);
+  const [triageError, setTriageError] = useState<string | null>(null);
 
   useEffect(() => {
     let cancelled = false;
@@ -55,17 +68,71 @@ export function LoginPage() {
     };
   }, []);
 
+  const proceedUnlock = useCallback(async () => {
+    const ok = await unlock();
+    if (ok) {
+      navigate('/feed', { replace: true });
+      return;
+    }
+    const stored = await hasStoredPrivateKeyInSafeStorage();
+    setHasStoredKey(stored);
+  }, [navigate, unlock]);
+
   const handleUnlock = useCallback(async () => {
     setUnlockBusy(true);
     try {
-      const ok = await unlock();
-      if (ok) {
-        navigate('/feed', { replace: true });
+      const obsolete = await listObsoleteStoredPrivateKeys();
+      if (obsolete.length > 0) {
+        setObsoleteKeys(obsolete);
+        setObsoleteIndex(0);
+        setTriageError(null);
+        return;
       }
+      await proceedUnlock();
     } finally {
       setUnlockBusy(false);
     }
-  }, [navigate, unlock]);
+  }, [proceedUnlock]);
+
+  const handleTriageChoice = useCallback(
+    async (choice: 'download' | 'remove') => {
+      const current = obsoleteKeys[obsoleteIndex];
+      if (!current || triageBusy) {
+        return;
+      }
+      const keyText = current.keyText;
+      setTriageBusy(true);
+      setTriageError(null);
+      try {
+        if (choice === 'download' && keyText !== null) {
+          await saveTextFileWithConfirmation(
+            `obsolete-private-key-${current.keyId}.json`,
+            async () => keyText,
+          );
+        }
+        await deleteStoredPrivateKey(current.keyId);
+        const nextIndex = obsoleteIndex + 1;
+        if (nextIndex < obsoleteKeys.length) {
+          setObsoleteIndex(nextIndex);
+        } else {
+          setObsoleteKeys([]);
+          await proceedUnlock();
+        }
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Save cancelled.') {
+          return;
+        }
+        setTriageError(
+          error instanceof Error
+            ? error.message
+            : 'Could not remove the stored private key.',
+        );
+      } finally {
+        setTriageBusy(false);
+      }
+    },
+    [obsoleteKeys, obsoleteIndex, triageBusy, proceedUnlock],
+  );
 
   const handleImport = useCallback(async () => {
     setImportBusy(true);
@@ -251,6 +318,22 @@ export function LoginPage() {
         open={qrScanOpen}
         onClose={() => setQrScanOpen(false)}
         onTokenScanned={handleQrTokenScanned}
+      />
+      <StoredKeyRemovalDialog
+        open={obsoleteKeys.length > 0}
+        title="Unusable stored key"
+        description="This device has a stored private key that this app cannot use. It was saved in an older format or cannot be read. Download the key text before removing it, or remove it without downloading. The key will be removed from this device either way."
+        keyId={obsoleteKeys[obsoleteIndex]?.keyId ?? ''}
+        keyText={obsoleteKeys[obsoleteIndex]?.keyText ?? null}
+        busy={triageBusy}
+        error={triageError}
+        progressLabel={
+          obsoleteKeys.length > 1
+            ? `Key ${obsoleteIndex + 1} of ${obsoleteKeys.length}`
+            : undefined
+        }
+        onDownload={() => void handleTriageChoice('download')}
+        onRemove={() => void handleTriageChoice('remove')}
       />
       <CopiedToClipboardSnackbar
         open={downloadSnackbarOpen}

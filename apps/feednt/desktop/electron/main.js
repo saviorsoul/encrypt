@@ -24,6 +24,7 @@ import {
 } from './shutdown.js';
 import {
   clearAllStoredPrivateKeys,
+  deletePrivateKeyJwk,
   getPrivateKeyEncryptionStatus,
   hasStoredPrivateKey,
   listStoredPrivateKeyIds,
@@ -489,6 +490,25 @@ ipcMain.handle('private-key:safe-storage:list-ids', async (event) => {
 ipcMain.handle('private-key:safe-storage:load-sole', async (event) => {
   assertPrivateKeyIpcSender(event);
   return loadSoleStoredPrivateKeyJwk(app.getPath('userData'));
+});
+
+ipcMain.handle('private-key:safe-storage:list-stored', async (event) => {
+  assertPrivateKeyIpcSender(event);
+  const keyIds = await listStoredPrivateKeyIds(app.getPath('userData'));
+  const entries = [];
+  for (const keyId of keyIds) {
+    const jwkText = await loadPrivateKeyJwk(app.getPath('userData'), keyId);
+    entries.push({ keyId, jwkText });
+  }
+  return entries;
+});
+
+ipcMain.handle('private-key:safe-storage:delete', async (event, keyId) => {
+  assertPrivateKeyIpcSender(event);
+  if (typeof keyId !== 'string') {
+    throw new Error('Private key deletion requires a keyId string.');
+  }
+  await deletePrivateKeyJwk(app.getPath('userData'), keyId);
 });
 
 ipcMain.handle('private-key:safe-storage:arm-session', (event, keyId) => {

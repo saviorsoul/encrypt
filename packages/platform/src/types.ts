@@ -9,6 +9,11 @@ export type StoredPrivateKeyJwkPayload = {
   jwkText: string;
 };
 
+export type StoredPrivateKeyEntry = {
+  keyId: string;
+  jwkText: string | null;
+};
+
 export type PrivateKeySafeStorageBridge = {
   getStatus: () => Promise<PrivateKeySafeStorageStatus>;
   beginSession: (keyId: string) => Promise<void>;
@@ -17,6 +22,8 @@ export type PrivateKeySafeStorageBridge = {
   load: (keyId: string) => Promise<StoredPrivateKeyJwkPayload | null>;
   listPrivateKeyIds?: () => Promise<string[]>;
   loadSolePrivateKey?: () => Promise<StoredPrivateKeyJwkPayload | null>;
+  listStoredKeys?: () => Promise<StoredPrivateKeyEntry[]>;
+  deletePrivateKey?: (keyId: string) => Promise<void>;
   armSession: (keyId: string) => Promise<void>;
   getSessionState?: () => Promise<unknown>;
   clearAllForCleanLocalData: () => Promise<void>;

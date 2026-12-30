@@ -15,12 +15,15 @@ contextBridge.exposeInMainWorld('electron', {
     has: (keyId) => ipcRenderer.invoke('private-key:safe-storage:has', keyId),
     store: (keyId, jwkText) =>
       ipcRenderer.invoke('private-key:safe-storage:store', keyId, jwkText),
-    load: (keyId) =>
-      ipcRenderer.invoke('private-key:safe-storage:load', keyId),
+    load: (keyId) => ipcRenderer.invoke('private-key:safe-storage:load', keyId),
     listPrivateKeyIds: () =>
       ipcRenderer.invoke('private-key:safe-storage:list-ids'),
     loadSolePrivateKey: () =>
       ipcRenderer.invoke('private-key:safe-storage:load-sole'),
+    listStoredKeys: () =>
+      ipcRenderer.invoke('private-key:safe-storage:list-stored'),
+    deletePrivateKey: (keyId) =>
+      ipcRenderer.invoke('private-key:safe-storage:delete', keyId),
     armSession: (keyId) =>
       ipcRenderer.invoke('private-key:safe-storage:arm-session', keyId),
     clearAllForCleanLocalData: () =>

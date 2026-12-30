@@ -92,6 +92,25 @@ async function registerSessionKeysWithServer(
   }
 }
 
+/**
+ * Best-effort re-registration after unlock. `POST /account/keys` upserts, so
+ * this self-heals keys orphaned by a server DB reset (open mode) without
+ * blocking unlock when registration is rejected (invitational-only).
+ */
+async function reRegisterSessionKeysBestEffort(
+  session: FeedntSession,
+  material: UploadedPrivateKeyMaterial,
+): Promise<void> {
+  try {
+    await registerAccountKeys(
+      createFeedApi({ baseUrl: getApiBaseUrl(), auth: session.authProvider }),
+      material,
+    );
+  } catch {
+    // Non-fatal: subsequent API calls surface any real problem.
+  }
+}
+
 export function FeedntSessionProvider({ children }: { children: ReactNode }) {
   const platformPrivateKey = usePlatformPrivateKey();
   const [session, setSession] = useState<FeedntSession | null>(() => {
@@ -130,7 +149,9 @@ export function FeedntSessionProvider({ children }: { children: ReactNode }) {
         isLoggedIn: true,
         keyId: material.keyId,
       });
-      setSession(createSessionFromMaterial(material));
+      const session = createSessionFromMaterial(material);
+      setSession(session);
+      await reRegisterSessionKeysBestEffort(session, material);
       return true;
     } catch (error) {
       const message =

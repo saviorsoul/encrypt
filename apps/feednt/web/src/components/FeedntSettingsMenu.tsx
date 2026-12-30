@@ -21,7 +21,13 @@ import { CopiedToClipboardSnackbar, TooltipIconWrap } from '@encrypt/ui';
 import { ClearAccountDataDialog } from '@encrypt/ui/ClearAccountDataDialog';
 import { openGdprPage } from '@encrypt/ui/gdprPageHref';
 import { useCopiedToClipboardSnackbar } from '@encrypt/ui/useCopiedToClipboardSnackbar';
+import { saveTextFileWithConfirmation } from '@encrypt/core/utils/downloadJson';
+import {
+  deleteStoredPrivateKey,
+  getStoredPrivateKeyText,
+} from '@encrypt/platform/safeStoragePrivateKeyUnlock';
 import { useNavigate } from 'react-router-dom';
+import { StoredKeyRemovalDialog } from '@feednt/components/StoredKeyRemovalDialog.tsx';
 import { useFeedApi } from '@feednt/providers/FeedApiProvider.tsx';
 import { useFeedntSettings } from '@feednt/providers/FeedntSettingsProvider.tsx';
 import { useFeedntSession } from '@feednt/providers/FeedntSessionProvider.tsx';
@@ -61,6 +67,10 @@ export function FeedntSettingsMenu() {
   const [clearAccountError, setClearAccountError] = useState<string | null>(
     null,
   );
+  const [keyRemovalOpen, setKeyRemovalOpen] = useState(false);
+  const [keyRemovalBusy, setKeyRemovalBusy] = useState(false);
+  const [keyRemovalError, setKeyRemovalError] = useState<string | null>(null);
+  const [keyRemovalText, setKeyRemovalText] = useState<string | null>(null);
   const [personalDataOpen, setPersonalDataOpen] = useState(false);
   const open = anchorEl !== null;
 
@@ -111,11 +121,16 @@ export function FeedntSettingsMenu() {
     setClearAccountError(null);
     try {
       await api.deleteAccount();
-      clearFeedntStoredUsers(session.keyId);
-      clearSentInvitationsForInviter(session.keyId);
+      let storedKeyText: string | null = null;
+      try {
+        storedKeyText = await getStoredPrivateKeyText(session.keyId);
+      } catch {
+        // Download stays unavailable when the stored key cannot be read.
+      }
       setClearAccountOpen(false);
-      signOut();
-      navigate('/login', { replace: true });
+      setKeyRemovalText(storedKeyText);
+      setKeyRemovalError(null);
+      setKeyRemovalOpen(true);
     } catch (error) {
       setClearAccountError(
         error instanceof Error
@@ -125,7 +140,45 @@ export function FeedntSettingsMenu() {
     } finally {
       setClearAccountBusy(false);
     }
-  }, [api, clearAccountBusy, navigate, session?.keyId, signOut]);
+  }, [api, clearAccountBusy, session?.keyId]);
+
+  const handleKeyRemoval = useCallback(
+    async (choice: 'download' | 'remove') => {
+      const keyId = session?.keyId;
+      if (!keyId || keyRemovalBusy) {
+        return;
+      }
+      const keyText = keyRemovalText;
+      setKeyRemovalBusy(true);
+      setKeyRemovalError(null);
+      try {
+        if (choice === 'download' && keyText !== null) {
+          await saveTextFileWithConfirmation(
+            `private-key-${keyId}.json`,
+            async () => keyText,
+          );
+        }
+        await deleteStoredPrivateKey(keyId);
+        clearFeedntStoredUsers(keyId);
+        clearSentInvitationsForInviter(keyId);
+        setKeyRemovalOpen(false);
+        signOut();
+        navigate('/login', { replace: true });
+      } catch (error) {
+        if (error instanceof Error && error.message === 'Save cancelled.') {
+          return;
+        }
+        setKeyRemovalError(
+          error instanceof Error
+            ? error.message
+            : 'Could not remove the stored private key.',
+        );
+      } finally {
+        setKeyRemovalBusy(false);
+      }
+    },
+    [keyRemovalBusy, keyRemovalText, navigate, session?.keyId, signOut],
+  );
 
   const handleOpenGdpr = useCallback(() => {
     handleClose();
@@ -284,6 +337,17 @@ export function FeedntSettingsMenu() {
         onClose={() => setClearAccountOpen(false)}
         onConfirm={() => void handleClearAccount()}
         onClearError={() => setClearAccountError(null)}
+      />
+      <StoredKeyRemovalDialog
+        open={keyRemovalOpen}
+        title="Remove stored key"
+        description="Your account has been cleared. Download your private key text for your records, or remove the key from this device. The key will be removed either way."
+        keyId={session?.keyId ?? ''}
+        keyText={keyRemovalText}
+        busy={keyRemovalBusy}
+        error={keyRemovalError}
+        onDownload={() => void handleKeyRemoval('download')}
+        onRemove={() => void handleKeyRemoval('remove')}
       />
     </>
   );
