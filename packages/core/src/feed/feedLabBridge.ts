@@ -15,7 +15,10 @@ export type FeedLabBridgeOracleOp =
 export type FeedLabBridgePairing = {
   sessionId: string;
   keyId: string;
-  publicKey: string;
+  /** Encrypt app ML-DSA-65 public key (standard Base64) — auth header and sender identity. */
+  mlDsaPublicKey: string;
+  /** Encrypt app ML-KEM-768 public key (standard Base64) — sender self-recipients. */
+  mlKemPublicKey: string;
   origin: string;
   bridgeSessionKeyId: string;
   bridgeSessionMlKemPublicKey: string;

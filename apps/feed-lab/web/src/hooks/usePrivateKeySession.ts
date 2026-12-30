@@ -1,8 +1,7 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import type { UploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
-import type { AuthPublicKeyCoords } from '@encrypt/core/crypto/authProof';
 import { importUploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
-import { jwkWithoutKeyOps } from '@encrypt/core/crypto/ecdhKeys';
+import type { PrivateKeyEnvelope } from '@encrypt/core/crypto/pq/pqKeyEnvelope';
 import {
   createFeedApiAuthProvider,
   clearFeedApiAuthState,
@@ -10,8 +9,12 @@ import {
   type FeedApiAuthProvider,
 } from '@encrypt/core/api/feedApiAuth';
 import { createExternalFeedApiAuthProvider } from '@encrypt/core/api/externalFeedApiAuth';
+import { createFeedApi } from '@encrypt/core/api/feedApi';
+import { registerAccountKeys } from '@encrypt/core/api/registerAccountKeys';
+import { mlDsaPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlKemPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlKem';
 import type { ManifestRecipientKeys } from '@encrypt/core/types/manifest';
-import { getChallengeUrl } from '@lab/lib/feedApiClient.ts';
+import { getApiBaseUrl, getChallengeUrl } from '@lab/lib/feedApiClient.ts';
 import {
   cachePrivateKeyMaterial,
   clearSessionPrivateKeyStorage,
@@ -104,10 +107,41 @@ const systemAppAuthProvider = createExternalFeedApiAuthProvider(
   authConfig,
 );
 
+/**
+ * Key upload (ADR 0028): file-key registration is part of key setup and
+ * fails closed — the material cache is dropped so a retry starts clean.
+ */
+async function registerFileKeyMaterialWithServer(
+  material: UploadedPrivateKeyMaterial,
+): Promise<void> {
+  try {
+    await registerAccountKeys(
+      createFeedApi({ baseUrl: getApiBaseUrl(), auth: fileKeyAuthProvider }),
+      material,
+    );
+  } catch (error) {
+    clearSessionMaterial();
+    throw error instanceof Error
+      ? new Error(`Failed to register keys: ${error.message}`)
+      : new Error('Failed to register keys with the server.');
+  }
+}
+
+function materialPublicKeys(material: UploadedPrivateKeyMaterial): {
+  mlDsaPublicKey: string;
+  mlKemPublicKey: string;
+} {
+  return {
+    mlDsaPublicKey: mlDsaPublicKeyToBase64(material.senderPublicKey),
+    mlKemPublicKey: mlKemPublicKeyToBase64(material.senderMlKemPublicKey),
+  };
+}
+
 function resolveInitialSession(): {
   mode: FeedLabSessionMode;
   keyId: string | null;
-  publicKey: AuthPublicKeyCoords | null;
+  mlDsaPublicKey: string | null;
+  mlKemPublicKey: string | null;
 } {
   const mode = getFeedLabSessionMode();
   if (mode === 'system-app') {
@@ -116,7 +150,8 @@ function resolveInitialSession(): {
       return {
         mode,
         keyId: pairing.keyId,
-        publicKey: pairing.publicKey,
+        mlDsaPublicKey: pairing.mlDsaPublicKey,
+        mlKemPublicKey: pairing.mlKemPublicKey,
       };
     }
   }
@@ -124,22 +159,22 @@ function resolveInitialSession(): {
   return {
     mode: 'file-key',
     keyId: material?.keyId ?? null,
-    publicKey: material?.publicKey ?? null,
+    mlDsaPublicKey: material
+      ? mlDsaPublicKeyToBase64(material.senderPublicKey)
+      : null,
+    mlKemPublicKey: material
+      ? mlKemPublicKeyToBase64(material.senderMlKemPublicKey)
+      : null,
   };
 }
 
-async function recipientsToWire(
+function recipientsToWire(
   recipients: ManifestRecipientKeys[],
-): Promise<FeedLabBridgeRecipientWire[]> {
-  const wire: FeedLabBridgeRecipientWire[] = [];
-  for (const recipient of recipients) {
-    const exported = await crypto.subtle.exportKey('jwk', recipient.publicKey);
-    wire.push({
-      keyId: recipient.keyId,
-      publicJwk: jwkWithoutKeyOps(exported),
-    });
-  }
-  return wire;
+): FeedLabBridgeRecipientWire[] {
+  return recipients.map((recipient) => ({
+    keyId: recipient.keyId,
+    mlKemPublicKey: mlKemPublicKeyToBase64(recipient.mlKemPublicKey),
+  }));
 }
 
 function bootstrapSystemAppAuthSession(): void {
@@ -150,7 +185,7 @@ function bootstrapSystemAppAuthSession(): void {
   if (!pairing) {
     return;
   }
-  syncSystemAppAuthSession(pairing.keyId, pairing.publicKey);
+  syncSystemAppAuthSession(pairing.keyId, pairing.mlDsaPublicKey);
 }
 
 bootstrapSystemAppAuthSession();
@@ -167,8 +202,11 @@ export function usePrivateKeySession() {
     setSessionMode(mode);
   }, []);
   const [keyId, setKeyId] = useState<string | null>(initialSession.keyId);
-  const [publicKey, setPublicKey] = useState<AuthPublicKeyCoords | null>(
-    initialSession.publicKey,
+  const [mlDsaPublicKey, setMlDsaPublicKey] = useState<string | null>(
+    initialSession.mlDsaPublicKey,
+  );
+  const [mlKemPublicKey, setMlKemPublicKey] = useState<string | null>(
+    initialSession.mlKemPublicKey,
   );
   const [privateKeyFileName, setPrivateKeyFileName] = useState<string | null>(
     null,
@@ -176,7 +214,7 @@ export function usePrivateKeySession() {
   const [sessionError, setSessionError] = useState<string | null>(null);
 
   if (sessionMode === 'system-app') {
-    syncSystemAppAuthSession(keyId, publicKey);
+    syncSystemAppAuthSession(keyId, mlDsaPublicKey);
   } else {
     syncSystemAppAuthSession(null, null);
   }
@@ -217,15 +255,20 @@ export function usePrivateKeySession() {
         const cached = readSessionMaterial();
         if (cached) {
           setKeyId(cached.keyId);
-          setPublicKey(cached.publicKey);
+          const publicKeys = materialPublicKeys(cached);
+          setMlDsaPublicKey(publicKeys.mlDsaPublicKey);
+          setMlKemPublicKey(publicKeys.mlKemPublicKey);
           return await fn(cached);
         }
 
-        const jwk = await pickPrivateKeyJwkFile();
-        const material = await importUploadedPrivateKeyMaterial(jwk);
+        const picked = await pickPrivateKeyJwkFile();
+        const material = importUploadedPrivateKeyMaterial(picked);
         rememberSessionMaterial(material);
+        await registerFileKeyMaterialWithServer(material);
         setKeyId(material.keyId);
-        setPublicKey(material.publicKey);
+        const publicKeys = materialPublicKeys(material);
+        setMlDsaPublicKey(publicKeys.mlDsaPublicKey);
+        setMlKemPublicKey(publicKeys.mlKemPublicKey);
         return await fn(material);
       } catch (error) {
         if (isPrivateKeyFileSelectionCancelled(error)) {
@@ -247,7 +290,7 @@ export function usePrivateKeySession() {
       }
       return systemEncryptMessage({
         plaintext,
-        recipients: await recipientsToWire(recipients),
+        recipients: recipientsToWire(recipients),
       });
     },
     [isSystemAppSession],
@@ -304,7 +347,8 @@ export function usePrivateKeySession() {
       const pairing = await pairWithSystemApp();
       setSessionModeSync('system-app');
       setKeyId(pairing.keyId);
-      setPublicKey(pairing.publicKey);
+      setMlDsaPublicKey(pairing.mlDsaPublicKey);
+      setMlKemPublicKey(pairing.mlKemPublicKey);
       setPrivateKeyFileName(null);
       return pairing.keyId;
     } catch (error) {
@@ -325,14 +369,17 @@ export function usePrivateKeySession() {
     try {
       const previousKeyId = keyId;
       const picked = await pickPrivateKeyJwkFileWithName();
-      const material = await importUploadedPrivateKeyMaterial(picked.jwk);
+      const material = importUploadedPrivateKeyMaterial(picked.envelope);
+      rememberSessionMaterial(material);
+      await registerFileKeyMaterialWithServer(material);
       disconnectSystemAppBridge();
       clearBridgeSessionKey();
       clearFriendshipsCache(previousKeyId ?? undefined);
-      rememberSessionMaterial(material);
       setSessionModeSync('file-key');
       setKeyId(material.keyId);
-      setPublicKey(material.publicKey);
+      const publicKeys = materialPublicKeys(material);
+      setMlDsaPublicKey(publicKeys.mlDsaPublicKey);
+      setMlKemPublicKey(publicKeys.mlKemPublicKey);
       setPrivateKeyFileName(picked.fileName);
       return material.keyId;
     } catch (error) {
@@ -354,24 +401,28 @@ export function usePrivateKeySession() {
     clearFriendshipsCache(previousKeyId ?? undefined);
     setSessionModeSync('file-key');
     setKeyId(null);
-    setPublicKey(null);
+    setMlDsaPublicKey(null);
+    setMlKemPublicKey(null);
     setPrivateKeyFileName(null);
     setSessionError(null);
   }, [keyId, setSessionModeSync]);
 
-  const adoptPrivateKeyJwk = useCallback(
-    async (jwk: JsonWebKey) => {
+  const adoptPrivateKeyEnvelope = useCallback(
+    async (envelope: PrivateKeyEnvelope) => {
       setSessionError(null);
       try {
         const previousKeyId = keyId;
-        const material = await importUploadedPrivateKeyMaterial(jwk);
+        const material = importUploadedPrivateKeyMaterial(envelope);
+        rememberSessionMaterial(material);
+        await registerFileKeyMaterialWithServer(material);
         disconnectSystemAppBridge();
         clearBridgeSessionKey();
         clearFriendshipsCache(previousKeyId ?? undefined);
-        rememberSessionMaterial(material);
         setSessionModeSync('file-key');
         setKeyId(material.keyId);
-        setPublicKey(material.publicKey);
+        const publicKeys = materialPublicKeys(material);
+        setMlDsaPublicKey(publicKeys.mlDsaPublicKey);
+        setMlKemPublicKey(publicKeys.mlKemPublicKey);
         return material;
       } catch (error) {
         const message =
@@ -385,7 +436,8 @@ export function usePrivateKeySession() {
 
   return {
     keyId,
-    publicKey,
+    mlDsaPublicKey,
+    mlKemPublicKey,
     privateKeyFileName,
     sessionError,
     sessionMode,
@@ -401,7 +453,7 @@ export function usePrivateKeySession() {
     systemDecryptComments: systemDecryptCommentsFn,
     pairWithEncryptApp,
     changeKeyId,
-    adoptPrivateKeyJwk,
+    adoptPrivateKeyEnvelope,
     clearSession,
     clearSessionError,
   };

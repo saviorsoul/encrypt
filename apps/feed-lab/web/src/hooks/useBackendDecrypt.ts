@@ -74,7 +74,7 @@ async function decryptWithMaterial(
       );
       return decryptWithManifest(
         assembled,
-        material.ecdhPrivateKey,
+        material.mlKemPrivateKey,
         recipientKeyId,
       );
     }
@@ -85,7 +85,7 @@ async function decryptWithMaterial(
       access.deliveryCorePayloadJson,
       access.parentCorePayloadJson,
       recipientKeyId,
-      material.ecdhPrivateKey,
+      material.mlKemPrivateKey,
       manifestLookup,
     );
   }
@@ -103,7 +103,7 @@ async function decryptWithMaterial(
     delivery.payload,
     parent.payload,
     recipientKeyId,
-    material.ecdhPrivateKey,
+    material.mlKemPrivateKey,
     manifestLookup,
   );
 }
@@ -166,7 +166,7 @@ async function decryptCommentsWithMaterial(
         comment.messageId,
         access,
         recipientKeyId,
-        material.ecdhPrivateKey,
+        material.mlKemPrivateKey,
         manifestLookup,
       );
     } catch {

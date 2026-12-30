@@ -1,4 +1,3 @@
-import React, { useMemo, useState } from 'react';
 import {
   Button,
   DialogActions,
@@ -6,40 +5,18 @@ import {
   DialogTitle,
   Stack,
   TextField,
-  ToggleButton,
-  ToggleButtonGroup,
 } from '@mui/material';
 import { AppDialog } from '@encrypt/ui/AppDialog';
-import {
-  formatEcPublicKeyText,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/ecPublicKey';
-import { prettifyJsonText } from '@encrypt/core/utils/prettifyJsonText';
 import { CopiedToClipboardSnackbar } from '@encrypt/ui/CopiedToClipboardSnackbar';
 import { useCopiedToClipboardSnackbar } from '@encrypt/ui/useCopiedToClipboardSnackbar';
 
 type PublicKeyDialogProps = {
   open: boolean;
-  publicKey: { x: string; y: string } | null;
+  /** ML-DSA-65 public key (standard Base64), when available. */
+  publicKey: string | null;
   title?: string;
   onClose: () => void;
 };
-
-function formatPublicKeyText(
-  publicKey: { x: string; y: string },
-  format: 'xy' | 'json',
-): string {
-  const jwk = slimEcPublicJwk({
-    kty: 'EC',
-    crv: 'P-256',
-    x: publicKey.x,
-    y: publicKey.y,
-  });
-  if (format === 'json') {
-    return prettifyJsonText(JSON.stringify(jwk));
-  }
-  return formatEcPublicKeyText(jwk);
-}
 
 export function PublicKeyDialog({
   open,
@@ -47,15 +24,9 @@ export function PublicKeyDialog({
   title = 'Public key',
   onClose,
 }: PublicKeyDialogProps) {
-  const [format, setFormat] = useState<'xy' | 'json'>('xy');
   const { copyAndNotify, snackbarProps } = useCopiedToClipboardSnackbar();
 
-  const publicKeyText = useMemo(() => {
-    if (!publicKey) {
-      return '';
-    }
-    return formatPublicKeyText(publicKey, format);
-  }, [format, publicKey]);
+  const publicKeyText = publicKey ?? '';
 
   return (
     <>
@@ -63,25 +34,12 @@ export function PublicKeyDialog({
         <DialogTitle>{title}</DialogTitle>
         <DialogContent>
           <Stack spacing={2} sx={{ pt: 1 }}>
-            <ToggleButtonGroup
-              value={format}
-              exclusive
-              onChange={(_, next: 'xy' | 'json' | null) => {
-                if (next) {
-                  setFormat(next);
-                }
-              }}
-              size="small"
-            >
-              <ToggleButton value="xy">x;y</ToggleButton>
-              <ToggleButton value="json">JSON</ToggleButton>
-            </ToggleButtonGroup>
             <TextField
               label="Public key"
               value={publicKeyText}
               fullWidth
               multiline
-              minRows={format === 'json' ? 6 : 2}
+              minRows={6}
               onClick={() => {
                 if (publicKeyText) {
                   void copyAndNotify(publicKeyText);

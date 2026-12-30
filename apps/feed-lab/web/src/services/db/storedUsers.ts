@@ -1,17 +1,20 @@
-import { importPublicKeyExtractable } from '@encrypt/core/crypto/ecdhKeys';
-import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/jwkThumbprint';
-import type { ManifestRecipientKeys } from '@encrypt/core/types/manifest';
+import { mlDsaPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
 
 const STORAGE_KEY_PREFIX = 'feed-lab-stored-users:';
 
 export type FeedLabStoredUser = {
   keyId: string;
   username: string;
-  publicJwk: JsonWebKey;
+  mlDsaPublicKey?: string;
+  mlKemPublicKey?: string;
   acceptedInvitationToken?: string;
+};
+
+export type FeedLabStoredUserKeys = {
+  keyId: string;
+  mlDsaPublicKey?: string;
+  mlKemPublicKey?: string;
 };
 
 function storageKeyForOwner(ownerKeyId: string): string {
@@ -31,32 +34,25 @@ function parseStoredUser(value: unknown): FeedLabStoredUser | null {
   const record = value as {
     keyId: string;
     username: string;
-    publicJwk?: unknown;
+    mlDsaPublicKey?: unknown;
+    mlKemPublicKey?: unknown;
     acceptedInvitationToken?: unknown;
   };
 
-  if (
-    typeof record.publicJwk !== 'object' ||
-    record.publicJwk === null ||
-    typeof (record.publicJwk as { x?: unknown }).x !== 'string' ||
-    typeof (record.publicJwk as { y?: unknown }).y !== 'string'
-  ) {
-    return null;
+  const user: FeedLabStoredUser = {
+    keyId: record.keyId,
+    username: record.username,
+  };
+  if (typeof record.mlDsaPublicKey === 'string') {
+    user.mlDsaPublicKey = record.mlDsaPublicKey;
   }
-
-  try {
-    const user: FeedLabStoredUser = {
-      keyId: record.keyId,
-      username: record.username,
-      publicJwk: slimEcPublicJwk(record.publicJwk as JsonWebKey),
-    };
-    if (typeof record.acceptedInvitationToken === 'string') {
-      user.acceptedInvitationToken = record.acceptedInvitationToken;
-    }
-    return user;
-  } catch {
-    return null;
+  if (typeof record.mlKemPublicKey === 'string') {
+    user.mlKemPublicKey = record.mlKemPublicKey;
   }
+  if (typeof record.acceptedInvitationToken === 'string') {
+    user.acceptedInvitationToken = record.acceptedInvitationToken;
+  }
+  return user;
 }
 
 function readStoredUsers(ownerKeyId: string): FeedLabStoredUser[] {
@@ -112,37 +108,46 @@ export type SaveFeedLabUserOptions = {
 export async function saveFeedLabUser(
   ownerKeyId: string,
   username: string,
-  publicJwk: JsonWebKey,
+  user: FeedLabStoredUserKeys,
   options?: SaveFeedLabUserOptions,
 ): Promise<string> {
-  const slimJwk = slimEcPublicJwk(publicJwk);
-  const keyId = await ecPublicJwkThumbprintSha256(slimJwk);
+  if (user.mlDsaPublicKey) {
+    const derivedKeyId = mlDsaPublicKeyKeyId(
+      mlDsaPublicKeyFromBase64(user.mlDsaPublicKey),
+    );
+    if (derivedKeyId !== user.keyId) {
+      throw new Error('Key ID does not match the public key.');
+    }
+  }
+
   const users = readStoredUsers(ownerKeyId);
-  const existing = users.find((user) => user.keyId === keyId);
+  const existing = users.find((entry) => entry.keyId === user.keyId);
 
   const usernameConflict = users.find(
-    (user) => user.username === username && user.keyId !== keyId,
+    (entry) => entry.username === username && entry.keyId !== user.keyId,
   );
   if (usernameConflict) {
     throw new Error('Username already taken.');
   }
 
+  const mlDsaPublicKey = user.mlDsaPublicKey ?? existing?.mlDsaPublicKey;
+  const mlKemPublicKey = user.mlKemPublicKey ?? existing?.mlKemPublicKey;
+  const acceptedInvitationToken =
+    options?.acceptedInvitationToken ?? existing?.acceptedInvitationToken;
+
   const record: FeedLabStoredUser = {
-    keyId,
+    keyId: user.keyId,
     username,
-    publicJwk: slimJwk,
-    ...(options?.acceptedInvitationToken
-      ? { acceptedInvitationToken: options.acceptedInvitationToken }
-      : existing?.acceptedInvitationToken
-        ? { acceptedInvitationToken: existing.acceptedInvitationToken }
-        : {}),
+    ...(mlDsaPublicKey ? { mlDsaPublicKey } : {}),
+    ...(mlKemPublicKey ? { mlKemPublicKey } : {}),
+    ...(acceptedInvitationToken ? { acceptedInvitationToken } : {}),
   };
 
-  const nextUsers = users.filter((user) => user.keyId !== keyId);
+  const nextUsers = users.filter((entry) => entry.keyId !== user.keyId);
   nextUsers.push(record);
   writeStoredUsers(ownerKeyId, nextUsers);
 
-  return keyId;
+  return user.keyId;
 }
 
 export async function listFeedLabStoredUsers(
@@ -168,20 +173,6 @@ export async function loadFeedLabUserByUsername(
     readStoredUsers(ownerKeyId).find((user) => user.username === username) ??
     null
   );
-}
-
-export async function loadRecipientKeysForUsername(
-  ownerKeyId: string,
-  username: string,
-): Promise<ManifestRecipientKeys | null> {
-  const stored = await loadFeedLabUserByUsername(ownerKeyId, username);
-
-  if (!stored) {
-    return null;
-  }
-
-  const publicKey = await importPublicKeyExtractable(stored.publicJwk);
-  return { keyId: stored.keyId, publicKey };
 }
 
 export function clearFeedLabStoredUsers(ownerKeyId: string): void {

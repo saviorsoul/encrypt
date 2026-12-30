@@ -1,10 +1,4 @@
-import React, {
-  useCallback,
-  useEffect,
-  useMemo,
-  useRef,
-  useState,
-} from 'react';
+import React, { useCallback, useEffect, useRef, useState } from 'react';
 import UploadFileOutlinedIcon from '@mui/icons-material/UploadFileOutlined';
 import Alert from '@mui/material/Alert';
 import Box from '@mui/material/Box';
@@ -22,10 +16,8 @@ import {
 } from '@encrypt/core/invite/invitationLink';
 import { InvitationQrCodeDialog } from '@encrypt/ui/InvitationQrCodeDialog';
 import { GdprConsentCheckbox } from '@encrypt/ui/GdprConsentCheckbox';
-import {
-  formatEcPublicKeyText,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/ecPublicKey';
+import { mlDsaPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlKemPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlKem';
 import { useNavigate, useParams } from 'react-router-dom';
 import { useFeedApi } from '@lab/providers/FeedApiProvider.tsx';
 import { resolveDefaultInviteUsername } from '@lab/lib/defaultInviteUsername.ts';
@@ -84,16 +76,6 @@ async function validateInviterUsername(
   }
 
   return null;
-}
-
-function formatPublicKeyText(publicKey: { x: string; y: string }): string {
-  const jwk = slimEcPublicJwk({
-    kty: 'EC',
-    crv: 'P-256',
-    x: publicKey.x,
-    y: publicKey.y,
-  });
-  return formatEcPublicKeyText(jwk);
 }
 
 function InvitePageShell({ children }: { children: React.ReactNode }) {
@@ -158,7 +140,7 @@ export function InvitePage() {
     shareMessageHistory.clearError();
     const shared = await shareMessageHistory.shareHistoryWithFriend({
       keyId: invitation.inviterKeyId,
-      publicKey: invitation.inviterPublicKey,
+      mlKemPublicKey: invitation.inviterMlKemPublicKey,
     });
     if (shared) {
       setInviteHistoryShared(true);
@@ -209,19 +191,9 @@ export function InvitePage() {
     };
   }, [api, routeToken]);
 
-  const publicKeyText = useMemo(() => {
-    if (!keys.publicKey) {
-      return '';
-    }
-    return formatPublicKeyText(keys.publicKey);
-  }, [keys.publicKey]);
+  const publicKeyText = keys.mlDsaPublicKey ?? '';
 
-  const inviterPublicKeyText = useMemo(() => {
-    if (!invitation) {
-      return '';
-    }
-    return formatPublicKeyText(invitation.inviterPublicKey);
-  }, [invitation]);
+  const inviterPublicKeyText = invitation?.inviterMlDsaPublicKey ?? '';
 
   const saveInviterLocally = useCallback(async () => {
     if (!invitation) {
@@ -240,10 +212,9 @@ export function InvitePage() {
         ownerKeyId,
         inviterUsername,
         {
-          kty: 'EC',
-          crv: 'P-256',
-          x: invitation.inviterPublicKey.x,
-          y: invitation.inviterPublicKey.y,
+          keyId: invitation.inviterKeyId,
+          mlDsaPublicKey: invitation.inviterMlDsaPublicKey,
+          mlKemPublicKey: invitation.inviterMlKemPublicKey,
         },
         { acceptedInvitationToken: invitation.token },
       );
@@ -270,7 +241,7 @@ export function InvitePage() {
   const acceptInvitationAsUser = useCallback(
     async (
       keyId: string,
-      publicKey: { x: string; y: string },
+      identity: { mlDsaPublicKey: string; mlKemPublicKey: string },
     ): Promise<void> => {
       if (!invitation) {
         return;
@@ -293,17 +264,15 @@ export function InvitePage() {
         const username =
           existingLocal?.username ??
           (await resolveDefaultInviteUsername(keyId));
-        const publicJwk = slimEcPublicJwk({
-          kty: 'EC',
-          crv: 'P-256',
-          x: publicKey.x,
-          y: publicKey.y,
-        });
 
         const registration = await registerFeedLabRecipient(
           keyId,
           username,
-          publicJwk,
+          {
+            keyId,
+            mlDsaPublicKey: identity.mlDsaPublicKey,
+            mlKemPublicKey: identity.mlKemPublicKey,
+          },
           {
             acceptedInvitationToken: invitation.token,
           },
@@ -370,24 +339,26 @@ export function InvitePage() {
 
     try {
       let keyId = keys.keyId;
-      let publicKey = keys.publicKey;
+      let mlDsaPublicKey = keys.mlDsaPublicKey;
+      let mlKemPublicKey = keys.mlKemPublicKey;
 
-      if (!keyId || !publicKey || !keys.isSystemAppSession) {
+      if (!keyId || !mlDsaPublicKey || !keys.isSystemAppSession) {
         const pairedKeyId = await keys.pairWithEncryptApp();
         if (!pairedKeyId) {
           return;
         }
         keyId = pairedKeyId;
-        publicKey =
-          loadFeedLabBridgePairing()?.publicKey ?? keys.publicKey ?? null;
+        const pairing = loadFeedLabBridgePairing();
+        mlDsaPublicKey = pairing?.mlDsaPublicKey ?? null;
+        mlKemPublicKey = pairing?.mlKemPublicKey ?? null;
       }
 
-      if (!publicKey) {
-        setAcceptError('Could not read your public key from the Encrypt app.');
+      if (!mlDsaPublicKey || !mlKemPublicKey) {
+        setAcceptError('Could not read your public keys from the Encrypt app.');
         return;
       }
 
-      await acceptInvitationAsUser(keyId, publicKey);
+      await acceptInvitationAsUser(keyId, { mlDsaPublicKey, mlKemPublicKey });
     } finally {
       setPairBusy(false);
     }
@@ -413,7 +384,10 @@ export function InvitePage() {
       return;
     }
 
-    await acceptInvitationAsUser(material.keyId, material.publicKey);
+    await acceptInvitationAsUser(material.keyId, {
+      mlDsaPublicKey: mlDsaPublicKeyToBase64(material.senderPublicKey),
+      mlKemPublicKey: mlKemPublicKeyToBase64(material.senderMlKemPublicKey),
+    });
   }, [acceptInvitationAsUser, friendInvitations, invitation, keys]);
 
   const handleGenerateKeyPair = useCallback(async () => {
@@ -469,6 +443,7 @@ export function InvitePage() {
       <InvitePageShell>
         <InviteSuccessView
           inviterName={inviterDisplayLabel}
+          keyId={keys.keyId ?? ''}
           publicKeyText={publicKeyText}
           variant={successVariant}
           onOpenFeed={() => navigate('/feed')}
@@ -521,8 +496,8 @@ export function InvitePage() {
             Accept invite
           </Typography>
           <Typography variant="body2" color="text.secondary" align="center">
-            Verify the public key below, then accept with the Feedn't app,
-            generate a new key pair, or use an existing private key file.
+            Verify the key ID and public key below, then accept with the Feedn't
+            app, generate a new key pair, or use an existing private key file.
           </Typography>
 
           {routeToken?.trim() ? (
@@ -535,6 +510,18 @@ export function InvitePage() {
               Show QR code
             </Button>
           ) : null}
+
+          <TextField
+            label="Inviter key ID"
+            value={invitation?.inviterKeyId ?? ''}
+            fullWidth
+            slotProps={{
+              input: {
+                readOnly: true,
+                sx: { fontFamily: 'monospace', fontSize: '0.75rem' },
+              },
+            }}
+          />
 
           <TextField
             label="Inviter public key"

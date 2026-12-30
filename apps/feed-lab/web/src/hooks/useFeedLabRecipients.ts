@@ -1,6 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
-import { importPublicKeyExtractable } from '@encrypt/core/crypto/ecdhKeys';
-import { ecPublicJwkFromCoords } from '@encrypt/core/crypto/ecPublicKey';
+import { mlKemPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlKem';
 import type { ManifestRecipientKeys } from '@encrypt/core/types/manifest';
 import type { FeedLabFriend } from '@lab/hooks/useFeedLabFriendships.ts';
 
@@ -82,62 +81,34 @@ export function useFeedLabRecipients({
       return;
     }
 
-    let cancelled = false;
-
-    async function loadRecipients() {
-      setLoadingRecipientKeys(true);
-      setError(null);
-      try {
-        const loaded = await Promise.all(
-          selectedKeyIds.map(async (keyId) => {
-            const friend = friendByKeyId.get(keyId);
-            if (!friend) {
-              return null;
-            }
-            const publicKey = await importPublicKeyExtractable(
-              ecPublicJwkFromCoords(friend.publicKey),
-            );
-            return { keyId, publicKey };
-          }),
-        );
-
-        if (cancelled) {
-          return;
-        }
-
-        const missing = selectedKeyIds.filter(
-          (_, index) => loaded[index] === null,
-        );
-        if (missing.length > 0) {
-          const missingLabels = missing.map((keyId) => getOptionLabel(keyId));
-          setError(`No public key found for: ${missingLabels.join(', ')}`);
-          setRecipients(
-            loaded.filter(
-              (entry): entry is ManifestRecipientKeys => entry !== null,
-            ),
-          );
-          return;
-        }
-
-        setRecipients(loaded as ManifestRecipientKeys[]);
-      } catch (e) {
-        if (!cancelled) {
-          setError(
-            e instanceof Error ? e.message : 'Failed to load recipient keys.',
-          );
-        }
-      } finally {
-        if (!cancelled) {
-          setLoadingRecipientKeys(false);
-        }
+    const loaded = selectedKeyIds.map((keyId) => {
+      const friend = friendByKeyId.get(keyId);
+      if (!friend) {
+        return null;
       }
+      try {
+        return {
+          keyId,
+          mlKemPublicKey: mlKemPublicKeyFromBase64(friend.mlKemPublicKey),
+        };
+      } catch {
+        return null;
+      }
+    });
+
+    const missing = selectedKeyIds.filter((_, index) => loaded[index] === null);
+    if (missing.length > 0) {
+      const missingLabels = missing.map((keyId) => getOptionLabel(keyId));
+      setError(`No public key found for: ${missingLabels.join(', ')}`);
+      setRecipients(
+        loaded.filter(
+          (entry): entry is ManifestRecipientKeys => entry !== null,
+        ),
+      );
+      return;
     }
 
-    void loadRecipients();
-
-    return () => {
-      cancelled = true;
-    };
+    setRecipients(loaded as ManifestRecipientKeys[]);
   }, [selectedKeyIds, friendByKeyId, getOptionLabel, loadingFriends]);
 
   return {

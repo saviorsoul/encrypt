@@ -1,6 +1,6 @@
-import { importPublicKeyExtractable } from '@encrypt/core/crypto/ecdhKeys';
-import { slimEcPublicJwk } from '@encrypt/core/crypto/jwkThumbprint';
-import type { AuthPublicKeyCoords } from '@encrypt/core/crypto/authProof';
+import { mlDsaPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { mlKemPublicKeyFromBase64 } from '@encrypt/core/crypto/pq/pqMlKem';
+import type { ManifestSenderIdentity } from '@encrypt/core/types/manifest';
 import type { FeedLabBridgePairing } from '@encrypt/core/feed/feedLabBridge';
 import {
   bridgeDecryptComment,
@@ -31,17 +31,14 @@ export type FeedLabBridgeEncryptCommentResult = {
   payload: Record<string, unknown>;
 };
 
-async function importPairingSenderPublicKey(
-  publicKey: AuthPublicKeyCoords,
-): Promise<CryptoKey> {
-  return importPublicKeyExtractable(
-    slimEcPublicJwk({
-      kty: 'EC',
-      crv: 'P-256',
-      x: publicKey.x,
-      y: publicKey.y,
-    }),
-  );
+function pairingSenderIdentity(
+  pairing: FeedLabBridgePairing,
+): ManifestSenderIdentity {
+  return {
+    keyId: pairing.keyId,
+    mlDsaPublicKey: mlDsaPublicKeyFromBase64(pairing.mlDsaPublicKey),
+    mlKemPublicKey: mlKemPublicKeyFromBase64(pairing.mlKemPublicKey),
+  };
 }
 
 function requirePairing(): FeedLabBridgePairing {
@@ -62,19 +59,20 @@ export async function systemEncryptMessage(
   payload: FeedLabBridgeEncryptMessagePayload,
 ): Promise<FeedLabBridgeEncryptMessageResult> {
   const pairing = requirePairing();
-  const senderPublicKey = await importPairingSenderPublicKey(pairing.publicKey);
-  return bridgeEncryptMessage(createOracle(), senderPublicKey, payload);
+  return bridgeEncryptMessage(
+    createOracle(),
+    pairingSenderIdentity(pairing),
+    payload,
+  );
 }
 
 export async function systemEncryptShare(
   payload: FeedLabBridgeEncryptSharePayload,
 ): Promise<FeedLabBridgeEncryptShareResult> {
   const pairing = requirePairing();
-  const senderPublicKey = await importPairingSenderPublicKey(pairing.publicKey);
   return bridgeEncryptShare(
     createOracle(),
-    pairing.keyId,
-    senderPublicKey,
+    pairingSenderIdentity(pairing),
     payload,
   );
 }
@@ -83,11 +81,10 @@ export async function systemEncryptComment(
   payload: FeedLabBridgeEncryptCommentPayload,
 ): Promise<FeedLabBridgeEncryptCommentResult> {
   const pairing = requirePairing();
-  const senderPublicKey = await importPairingSenderPublicKey(pairing.publicKey);
   return bridgeEncryptComment(
     createOracle(),
     pairing.keyId,
-    senderPublicKey,
+    pairingSenderIdentity(pairing),
     payload,
   );
 }

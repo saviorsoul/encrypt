@@ -8,40 +8,6 @@ import {
   parseBridgeCallbackRecord,
   writeBridgeResultToStorage,
 } from '@lab/crypto/systemAppSigner.ts';
-import { decodeFeedBridgePayload } from '@encrypt/core/feed/feedLabBridge';
-import type { AuthPublicKeyCoords } from '@encrypt/core/crypto/authProof';
-
-function parsePublicKeyFromParams(
-  params: URLSearchParams,
-): AuthPublicKeyCoords | null {
-  const x = params.get('publicKeyX') ?? params.get('x');
-  const y = params.get('publicKeyY') ?? params.get('y');
-  if (typeof x === 'string' && x && typeof y === 'string' && y) {
-    return { x, y };
-  }
-  return null;
-}
-
-function parseBridgeSessionFromParams(params: URLSearchParams): {
-  bridgeSessionKeyId?: string;
-  bridgeSessionPublicJwk?: JsonWebKey;
-} {
-  const bridgeSessionKeyId = params.get('bridgeSessionKeyId') ?? undefined;
-  const encodedPublicJwk = params.get('bridgeSessionPublicJwk');
-  if (!bridgeSessionKeyId && !encodedPublicJwk) {
-    return {};
-  }
-  let bridgeSessionPublicJwk: JsonWebKey | undefined;
-  if (encodedPublicJwk) {
-    try {
-      bridgeSessionPublicJwk =
-        decodeFeedBridgePayload<JsonWebKey>(encodedPublicJwk);
-    } catch {
-      // ignore invalid bridge session public key
-    }
-  }
-  return { bridgeSessionKeyId, bridgeSessionPublicJwk };
-}
 
 function closeBridgeCallbackTab(): void {
   if (import.meta.env.VITE_FEED_LAB_KEEP_CALLBACK_TAB) {
@@ -89,15 +55,15 @@ export function BridgeCallbackPage() {
 
     const session = searchParams.get('session');
     if (session) {
-      const keyId = searchParams.get('keyId') ?? '';
-      const publicKey = parsePublicKeyFromParams(searchParams);
-      const bridgeSession = parseBridgeSessionFromParams(searchParams);
       handlePairCallback({
         session,
-        keyId,
-        publicKey: publicKey ?? { x: '', y: '' },
+        keyId: searchParams.get('keyId') ?? '',
+        mlDsaPublicKey: searchParams.get('mlDsaPublicKey') ?? '',
+        mlKemPublicKey: searchParams.get('mlKemPublicKey') ?? '',
+        bridgeSessionKeyId: searchParams.get('bridgeSessionKeyId') ?? undefined,
+        bridgeSessionMlKemPublicKey:
+          searchParams.get('bridgeSessionMlKemPublicKey') ?? undefined,
         error,
-        ...bridgeSession,
       });
       closeBridgeCallbackTab();
     }

@@ -2,32 +2,31 @@ import { useCallback, useState } from 'react';
 import { downloadJsonFile } from '@encrypt/core/utils/downloadJson';
 import { privateKeyDownloadFilename } from '@encrypt/core/utils/privateKeyFilename';
 import {
-  exportPublicKeyJwk,
-  generateExtractableEcdhKeyPair,
-  jwkWithoutKeyOps,
-} from '@encrypt/core/crypto/ecdhKeys';
+  generateMlDsa65KeyPair,
+  mlDsaPublicKeyToBase64,
+} from '@encrypt/core/crypto/pq/pqMlDsa';
 import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPrivateJwk,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/jwkThumbprint';
+  generateMlKem768KeyPair,
+  mlKemPublicKeyToBase64,
+} from '@encrypt/core/crypto/pq/pqMlKem';
+import {
+  createPrivateKeyEnvelope,
+  type PrivateKeyEnvelope,
+} from '@encrypt/core/crypto/pq/pqKeyEnvelope';
 import { importUploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
 import { registerFeedLabRecipient } from '@lab/lib/registerFeedLabRecipient.ts';
-import { loadFeedLabUserByUsername } from '@lab/services/db/storedUsers.ts';
 
 export function useBackendGenerateUser(
-  onRegistered?: (input: {
-    keyId: string;
-    username: string;
-    publicKey: { x: string; y: string };
-  }) => void,
+  onRegistered?: (input: { keyId: string; username: string }) => void,
   options?: {
     adoptSession?: boolean;
-    adoptPrivateKeyJwk?: (jwk: JsonWebKey) => Promise<unknown>;
+    adoptPrivateKeyEnvelope?: (
+      envelope: PrivateKeyEnvelope,
+    ) => Promise<unknown>;
   },
 ) {
   const adoptSession = options?.adoptSession;
-  const adoptPrivateKeyJwk = options?.adoptPrivateKeyJwk;
+  const adoptPrivateKeyEnvelope = options?.adoptPrivateKeyEnvelope;
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [info, setInfo] = useState<string | null>(null);
@@ -49,32 +48,24 @@ export function useBackendGenerateUser(
 
       setBusy(true);
       try {
-        const keyPair = await generateExtractableEcdhKeyPair();
-        const publicJwk = await exportPublicKeyJwk(keyPair);
-        const ownerKeyId = await ecPublicJwkThumbprintSha256(
-          slimEcPublicJwk(publicJwk),
-        );
-        const privateJwk = slimEcPrivateJwk(
-          (await crypto.subtle.exportKey(
-            'jwk',
-            keyPair.privateKey,
-          )) as JsonWebKey,
-        );
-        await importUploadedPrivateKeyMaterial(privateJwk);
-
-        const existing = await loadFeedLabUserByUsername(
-          ownerKeyId,
-          trimmedName,
-        );
-        if (existing) {
-          setError(`"${trimmedName}" already exists. Choose a unique name.`);
-          return null;
-        }
+        const mlDsaKeyPair = generateMlDsa65KeyPair();
+        const mlKemKeyPair = generateMlKem768KeyPair();
+        const envelope = createPrivateKeyEnvelope({
+          mlDsaPrivateKey: mlDsaKeyPair.mlDsaPrivateKey,
+          mlKemPrivateKey: mlKemKeyPair.mlKemPrivateKey,
+        });
+        const material = importUploadedPrivateKeyMaterial(envelope);
 
         const result = await registerFeedLabRecipient(
-          ownerKeyId,
+          material.keyId,
           trimmedName,
-          publicJwk,
+          {
+            keyId: material.keyId,
+            mlDsaPublicKey: mlDsaPublicKeyToBase64(material.senderPublicKey),
+            mlKemPublicKey: mlKemPublicKeyToBase64(
+              material.senderMlKemPublicKey,
+            ),
+          },
         );
 
         if (result.status === 'error') {
@@ -90,12 +81,12 @@ export function useBackendGenerateUser(
         }
 
         void downloadJsonFile(
-          jwkWithoutKeyOps(privateJwk),
+          envelope,
           privateKeyDownloadFilename(trimmedName),
         );
 
-        if (adoptSession && adoptPrivateKeyJwk) {
-          await adoptPrivateKeyJwk(privateJwk);
+        if (adoptSession && adoptPrivateKeyEnvelope) {
+          await adoptPrivateKeyEnvelope(envelope);
         }
 
         setLastKeyId(result.keyId);
@@ -111,7 +102,7 @@ export function useBackendGenerateUser(
         setBusy(false);
       }
     },
-    [onRegistered, adoptSession, adoptPrivateKeyJwk],
+    [onRegistered, adoptSession, adoptPrivateKeyEnvelope],
   );
 
   const clearError = useCallback(() => {

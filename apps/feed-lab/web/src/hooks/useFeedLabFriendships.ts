@@ -9,7 +9,7 @@ import {
 import type {
   Friendship,
   FriendshipMuteScope,
-  FriendshipRequest,
+  FriendshipRequestWithKeys,
   FriendInvitation,
 } from '@encrypt/core/api/feedApi';
 import { useFeedApi } from '@lab/providers/FeedApiProvider.tsx';
@@ -32,7 +32,10 @@ import {
 export type FeedLabFriend = {
   keyId: string;
   label: string;
-  publicKey: { x: string; y: string };
+  /** ML-DSA-65 public key (standard Base64). */
+  mlDsaPublicKey: string;
+  /** ML-KEM-768 public key (standard Base64). */
+  mlKemPublicKey: string;
   messageHistorySharedAt: string | null;
   messagesMuted: boolean;
   sharesMuted: boolean;
@@ -47,8 +50,8 @@ export type FeedLabFriendshipsValue = {
   friendKeyIds: string[];
   friendLabels: string[];
   invitationLabelByToken: Record<string, string>;
-  incomingRequests: FriendshipRequest[];
-  outgoingRequests: FriendshipRequest[];
+  incomingRequests: FriendshipRequestWithKeys[];
+  outgoingRequests: FriendshipRequestWithKeys[];
   pendingInvitations: PendingInvitation[];
   friendshipsLoading: boolean;
   friendshipsError: string | null;
@@ -107,7 +110,8 @@ function mapFriendshipsToFriends(
       friendship.invitationToken,
       invitationLabelByToken,
     ),
-    publicKey: friendship.publicKey,
+    mlDsaPublicKey: friendship.mlDsaPublicKey,
+    mlKemPublicKey: friendship.mlKemPublicKey,
     messageHistorySharedAt: friendship.messageHistorySharedAt,
     messagesMuted: friendship.messagesMuted,
     sharesMuted: friendship.sharesMuted,
@@ -138,8 +142,8 @@ function applyFriendshipsCache(
 
 function applyUsersCache(
   cached: NonNullable<ReturnType<typeof getFriendshipsCache>>,
-  setIncomingRequests: (requests: FriendshipRequest[]) => void,
-  setOutgoingRequests: (requests: FriendshipRequest[]) => void,
+  setIncomingRequests: (requests: FriendshipRequestWithKeys[]) => void,
+  setOutgoingRequests: (requests: FriendshipRequestWithKeys[]) => void,
   setPendingInvitations: (invitations: PendingInvitation[]) => void,
 ): void {
   setIncomingRequests(cached.incomingRequests);
@@ -151,8 +155,8 @@ function applyFullCache(
   cached: NonNullable<ReturnType<typeof getFriendshipsCache>>,
   setRawFriendships: (friendships: Friendship[]) => void,
   setInvitationLabelByToken: (labels: Record<string, string>) => void,
-  setIncomingRequests: (requests: FriendshipRequest[]) => void,
-  setOutgoingRequests: (requests: FriendshipRequest[]) => void,
+  setIncomingRequests: (requests: FriendshipRequestWithKeys[]) => void,
+  setOutgoingRequests: (requests: FriendshipRequestWithKeys[]) => void,
   setPendingInvitations: (invitations: PendingInvitation[]) => void,
 ): void {
   applyFriendshipsCache(cached, setRawFriendships, setInvitationLabelByToken);
@@ -174,12 +178,12 @@ export function useFeedLabFriendshipsState(
   const [invitationLabelByToken, setInvitationLabelByToken] = useState<
     Record<string, string>
   >({});
-  const [incomingRequests, setIncomingRequests] = useState<FriendshipRequest[]>(
-    [],
-  );
-  const [outgoingRequests, setOutgoingRequests] = useState<FriendshipRequest[]>(
-    [],
-  );
+  const [incomingRequests, setIncomingRequests] = useState<
+    FriendshipRequestWithKeys[]
+  >([]);
+  const [outgoingRequests, setOutgoingRequests] = useState<
+    FriendshipRequestWithKeys[]
+  >([]);
   const [pendingInvitations, setPendingInvitations] = useState<
     PendingInvitation[]
   >([]);
@@ -586,10 +590,9 @@ export function useFeedLabFriendshipsState(
 
         try {
           await saveFeedLabUser(ownerKeyId, label, {
-            kty: 'EC',
-            crv: 'P-256',
-            x: friendship.publicKey.x,
-            y: friendship.publicKey.y,
+            keyId: friendship.friendKeyId,
+            mlDsaPublicKey: friendship.mlDsaPublicKey,
+            mlKemPublicKey: friendship.mlKemPublicKey,
           });
           addLocalUser({ keyId: friendship.friendKeyId, username: label });
         } catch {

@@ -80,17 +80,16 @@ export function isCompleteFeedLabBridgePairing(
     pairing.sessionId.length > 0 &&
     typeof pairing.keyId === 'string' &&
     pairing.keyId.length > 0 &&
-    typeof pairing.publicKey?.x === 'string' &&
-    pairing.publicKey.x.length > 0 &&
-    typeof pairing.publicKey?.y === 'string' &&
-    pairing.publicKey.y.length > 0 &&
+    typeof pairing.mlDsaPublicKey === 'string' &&
+    pairing.mlDsaPublicKey.length > 0 &&
+    typeof pairing.mlKemPublicKey === 'string' &&
+    pairing.mlKemPublicKey.length > 0 &&
     typeof pairing.origin === 'string' &&
     pairing.origin.length > 0 &&
     typeof pairing.bridgeSessionKeyId === 'string' &&
     pairing.bridgeSessionKeyId.length > 0 &&
-    pairing.bridgeSessionPublicJwk !== null &&
-    typeof pairing.bridgeSessionPublicJwk === 'object' &&
-    'kty' in pairing.bridgeSessionPublicJwk
+    typeof pairing.bridgeSessionMlKemPublicKey === 'string' &&
+    pairing.bridgeSessionMlKemPublicKey.length > 0
   );
 }
 

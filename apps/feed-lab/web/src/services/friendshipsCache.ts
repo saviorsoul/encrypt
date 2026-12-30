@@ -1,4 +1,7 @@
-import type { Friendship, FriendshipRequest } from '@encrypt/core/api/feedApi';
+import type {
+  Friendship,
+  FriendshipRequestWithKeys,
+} from '@encrypt/core/api/feedApi';
 
 export type PendingInvitation = {
   token: string;
@@ -9,8 +12,8 @@ export type PendingInvitation = {
 export type FriendshipsCacheEntry = {
   friendships: Friendship[];
   invitationLabelByToken: Record<string, string>;
-  incomingRequests: FriendshipRequest[];
-  outgoingRequests: FriendshipRequest[];
+  incomingRequests: FriendshipRequestWithKeys[];
+  outgoingRequests: FriendshipRequestWithKeys[];
   pendingInvitations: PendingInvitation[];
   hasFriendships: boolean;
   hasUsersData: boolean;
