@@ -1,5 +1,4 @@
 import { bytesToBase64 } from '../utils/bytes.ts';
-import { slimEcPublicJwk } from '../crypto/jwkThumbprint.ts';
 import {
   HKDF_SALT_LENGTH,
   MANIFEST_VERSION,
@@ -19,38 +18,6 @@ import type {
 } from '../types/manifest.ts';
 
 export type { ManifestRecipientKeys, ManifestSenderIdentity };
-
-/**
- * ECDHE agreement key pair scoped to one manifest (discard `.privateKey` after encrypt completes).
- *
- * @deprecated v9 mechanism — retired by ML-KEM encapsulation (ADR 0024):
- * `ML-KEM.Encaps` is one-way and randomized, so there is no sender-side
- * private key to manage and per-message freshness is inherent. Use
- * {@link encapsulateMlKemForRecipients} instead.
- */
-export async function generateManifestEphemeralAgreementKeyPair(): Promise<CryptoKeyPair> {
-  return crypto.subtle.generateKey(
-    { name: 'ECDH', namedCurve: 'P-256' },
-    true,
-    ['deriveBits', 'deriveKey'],
-  );
-}
-
-/** Step 1 (ECDH): raw shared secret — same bits the HKDF step imports as key material.
- *
- * @deprecated v9 mechanism — v10 shared secrets come from
- * {@link kemEncapsulate} (ML-KEM-768), not ECDH (ADR 0024).
- */
-export async function deriveEcdhSharedSecretBits(
-  recipientPublicKey: CryptoKey,
-  senderPrivateKey: CryptoKey,
-): Promise<ArrayBuffer> {
-  return crypto.subtle.deriveBits(
-    { name: 'ECDH', public: recipientPublicKey },
-    senderPrivateKey,
-    256,
-  );
-}
 
 export type PerRecipientKek = {
   kek: CryptoKey;
@@ -168,20 +135,6 @@ export async function deriveKekFromSharedSecret(
   const hkdfKeyMaterial =
     await importSharedSecretAsHkdfKeyMaterial(sharedSecret);
   return deriveAesGcmKekFromHkdfMaterial(hkdfKeyMaterial, options);
-}
-
-/**
- * Serialize a `CryptoKey` for JSON (EC public key: minimal JWK for transfer).
- *
- * @deprecated v9 mechanism — v10 carries raw PQ public-key bytes
- * (Base64 on the wire); recipient/sender keys are no longer exported as JWKs.
- * Kept for reference code and the legacy auth path.
- */
-export async function exportCryptoKeyAsJwk(
-  key: CryptoKey,
-): Promise<JsonWebKey> {
-  const jwk = await crypto.subtle.exportKey('jwk', key);
-  return slimEcPublicJwk(jwk);
 }
 
 export function encryptedContentToSignableBody({

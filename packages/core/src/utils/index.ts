@@ -5,7 +5,6 @@ export * from './feedMessageComments.ts';
 export * from './feedMessageSort.ts';
 export * from './logError.ts';
 export * from './parseManifestPayloadText.ts';
-export * from './parsePublicKeyText.ts';
 export * from './prettifyJsonText.ts';
 export * from './privateKeyFilename.ts';
 export * from './validateBaseJsonText.ts';

@@ -1,5 +1,4 @@
 import { base64ToBytes, bytesToBase64 } from '../utils/bytes.ts';
-import { importPublicKeyForEcdsaVerify } from '../crypto/ecdsaKeys.ts';
 import {
   mlDsa65Sign,
   mlDsa65Verify,
@@ -22,73 +21,8 @@ export function serializeForSigning(
 }
 
 /**
- * Classical ECDSA (ES256) canonical-body signing — v9 mechanism.
- *
- * Kept for the API auth v2 path (`authProof.ts`), which still signs with a
- * P-256 key until auth v3 (ML-DSA) lands (migration plan §6.5 / Phase 3).
- * The v10 message protocol (cores, shares, comments) signs with ML-DSA — see
- * {@link signCanonicalBodyWithMlDsa}.
- *
- * Proposal: rename to `signCanonicalBodyEcdsa` when auth moves to v3, so the
- * unqualified name can describe the protocol signing path.
- */
-export async function signCanonicalBody(
-  senderSigningPrivateKey: CryptoKey,
-  signableCanonical: Record<string, unknown>,
-): Promise<string> {
-  const signableBytes = serializeForSigning(signableCanonical);
-  const signature = await crypto.subtle.sign(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    senderSigningPrivateKey,
-    signableBytes,
-  );
-  return bytesToBase64(new Uint8Array(signature));
-}
-
-/**
- * Classical ECDSA (ES256) canonical-signature verification — v9 mechanism.
- * Kept for API auth v2; see {@link verifyCanonicalSignatureWithMlDsa} for the
- * v10 message protocol. Proposal: rename to `verifyCanonicalSignatureEcdsa`
- * when auth moves to v3.
- */
-export async function verifyCanonicalSignature(
-  senderPublicJwk: JsonWebKey,
-  senderSignature: string,
-  signableCanonical: Record<string, unknown>,
-  failureMessage = 'Sender signature verification failed (payload may have been tampered with).',
-): Promise<void> {
-  if (!senderSignature) {
-    throw new Error('Missing senderSignature in payload (invalid manifest).');
-  }
-
-  let signatureBytes: Uint8Array;
-  try {
-    signatureBytes = base64ToBytes(senderSignature);
-  } catch {
-    throw new Error('Invalid senderSignature encoding (expected Base64).');
-  }
-
-  const verifyKey = await importPublicKeyForEcdsaVerify(senderPublicJwk);
-  const signableBytes = serializeForSigning(signableCanonical);
-
-  const valid = await crypto.subtle.verify(
-    { name: 'ECDSA', hash: 'SHA-256' },
-    verifyKey,
-    new Uint8Array(signatureBytes),
-    signableBytes,
-  );
-
-  if (!valid) {
-    throw new Error(failureMessage);
-  }
-}
-
-/**
  * v10 canonical-body signing — ML-DSA-65 (FIPS 204), hedged by default per
  * FIPS 204 (migration plan §6.7). Returns the signature as standard Base64.
- *
- * Proposal: once API auth moves to v3 and the ES256 helpers are retired, this
- * could take the unqualified `signCanonicalBody` name.
  */
 export function signCanonicalBodyWithMlDsa(
   mlDsaPrivateKey: MlDsaPrivateKey,

@@ -2,10 +2,16 @@
 
 | Field       | Value                      |
 | ----------- | -------------------------- |
-| **Status**  | Draft                      |
+| **Status**  | Superseded by RFC 0002 (historical v9 spec) |
 | **Version** | 0.3 (normative algorithms) |
 | **Date**    | 2026-12-28                 |
 | **Authors** | Artur Bańka                |
+
+> **Superseded by [RFC 0002: Post-Quantum Message Encryption Protocol (Version 10)](./0002-post-quantum-message-encryption-protocol.md).**
+> This document specifies the v9 protocol (P-256 ECDH/ECDHE + ES256) and is retained for historical
+> reference only. Version 10 replaces it entirely — ML-KEM-768 key agreement + ML-DSA-65 identity
+> ([ADR 0024](../adr/0024-post-quantum-only-protocol.md)); v9 envelopes are rejected by v10
+> implementations, and there is no interoperability requirement.
 
 ## Abstract
 
