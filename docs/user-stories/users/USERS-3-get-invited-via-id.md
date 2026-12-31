@@ -1,5 +1,7 @@
 # USERS-3 — Get invited via invitation ID
 
+- **Status:** Deprecated (v10 post-quantum migration) — frozen as accepted. Superseded by [USERS-11](USERS-11-get-invited-via-id.md): the invitee's `users` row now comes from key upload (open mode: at import; invitational-only: after the first friendship), not from the friendship flow ([ADR 0028](../../adr/0028-registration-via-key-upload.md)). The v9-era E2E spec was removed with the migration.
+
 **As** a new key holder  
 **I want** a friend to send me an invitation ID  
 **So that** I can accept with my private key and join their network.
@@ -18,6 +20,6 @@
 
 ## Related
 
-- E2E: `apps/feed-lab/e2e/users/USERS-3-get-invited-via-id.spec.ts`
+- E2E: `apps/feed-lab/web/e2e/users/USERS-11-get-invited-via-id.spec.ts` (current; the v9-era spec was removed with the migration)
 - API: `apps/api/src/tests/registeredUserGate.test.ts`
 - QR sharing / scanning: `docs/user-stories/users/USERS-3b-invitation-qr-code.md`

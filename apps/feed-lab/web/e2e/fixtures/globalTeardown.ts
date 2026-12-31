@@ -1,5 +1,5 @@
-import { clearRegisteredEphemeralUserFixture } from './registeredEphemeralUser.ts';
+import { clearRegisteredIdentityFixture } from './registeredIdentity.ts';
 
 export default async function globalTeardown(): Promise<void> {
-  await clearRegisteredEphemeralUserFixture();
+  await clearRegisteredIdentityFixture();
 }

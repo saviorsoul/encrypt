@@ -26,6 +26,10 @@ export default defineConfig({
     env: {
       FEED_LAB_DEV_HTTPS: 'true',
       VITE_FEED_LAB_DEV_HOSTNAME: 'localhost',
+      // The suite targets an open-mode API (keys auto-register on import,
+      // ADR 0028). Pin the client flag so guide variants and send gating do
+      // not depend on whatever the invoking shell happens to export.
+      VITE_FEED_INVITATIONAL_ONLY: 'false',
     },
   },
 });

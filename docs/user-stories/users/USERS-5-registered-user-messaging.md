@@ -12,5 +12,5 @@
 
 ## Related
 
-- E2E: `apps/feed-lab/e2e/users/USERS-5-registered-user-messaging.spec.ts`
+- E2E: `apps/feed-lab/web/e2e/users/USERS-5-registered-user-messaging.spec.ts`
 - API: `apps/api/src/tests/registeredUserGate.test.ts`

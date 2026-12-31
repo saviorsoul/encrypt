@@ -12,48 +12,35 @@ import {
   signAuthProof,
 } from '@encrypt/core/crypto/authProof';
 import {
-  COMMENT_VERSION,
-  COMMENT_WRAP,
-} from '@encrypt/core/constants/comment';
-import { MANIFEST_WRAP } from '@encrypt/core/constants/manifest';
+  deriveCommentKeyFromDek,
+  encryptCommentBody,
+  generateCommentHkdfSalt,
+  buildCommentSignableBody,
+  signCommentPayload,
+} from '@encrypt/core/crypto/commentCrypto';
+import {
+  encryptWithManifest,
+  generateManifestDek,
+} from '@encrypt/core/crypto/manifestEncrypt';
+import { signManifestShareBody } from '@encrypt/core/crypto/manifestShare';
+import { mlDsaPublicKeyToBase64 } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { kemEncapsulate } from '@encrypt/core/crypto/pq/pqMlKem';
 import {
   MANIFEST_SHARE_VERSION,
   MANIFEST_SHARE_WRAP,
 } from '@encrypt/core/constants/manifestShare';
-import type { importUploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
-import { ES256_SIGNATURE_BASE64_BODY_LENGTH } from '@encrypt/core/constants/es256';
+import { bytesToBase64 } from '@encrypt/core/utils/bytes';
+import type { UploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
 import { API_BASE_URL } from './apiStack.ts';
 
-/** Schema-valid ES256 signature placeholder (length + alphabet; not a real signature). */
-const PLACEHOLDER_ES256_SIGNATURE =
-  'A'.repeat(ES256_SIGNATURE_BASE64_BODY_LENGTH) + '==';
-
-type TestKeyMaterial = Awaited<
-  ReturnType<typeof importUploadedPrivateKeyMaterial>
->;
+export type TestKeyMaterial = UploadedPrivateKeyMaterial;
 
 /** Placeholder thread id for schema-valid feed payloads in negative API tests. */
 export const E2E_PLACEHOLDER_MESSAGE_ID =
   '00000000-0000-4000-8000-000000000001';
 
-function senderPublicJwkFromMaterial(
-  material: TestKeyMaterial,
-): Record<string, unknown> {
-  return {
-    kty: 'EC',
-    crv: 'P-256',
-    x: material.publicKey.x,
-    y: material.publicKey.y,
-  };
-}
-
-function keyManifestShardForKey(keyId: string): Record<string, unknown> {
-  return {
-    keyId,
-    iv: 'AAAAAAAAAAAA',
-    salt: 'AAAAAAAAAAAA',
-    encryptedDek: 'dek-with-known-material',
-  };
+function randomBase64(byteLength: number): string {
+  return bytesToBase64(crypto.getRandomValues(new Uint8Array(byteLength)));
 }
 
 export async function mintAuthNonce(keyId: string): Promise<string> {
@@ -79,118 +66,148 @@ export async function authorizedApiRequest(options: {
   body?: Record<string, unknown>;
 }): Promise<{ status: number; body: string }> {
   const { material, method, path, body } = options;
-  const nonce = await mintAuthNonce(material.keyId);
-  const timeSlot = computeAuthTimeSlot();
-  const requestDescriptor =
-    body === undefined
-      ? { method, path, query: null }
-      : { method, path, query: null, body };
-  const signature = await signAuthProof(
-    material.ecdsaSignPrivateKey,
-    material.keyId,
-    { timeSlot, nonce },
-    requestDescriptor,
+
+  const sendSignedRequest = async (): Promise<{
+    status: number;
+    body: string;
+  }> => {
+    const nonce = await mintAuthNonce(material.keyId);
+    const timeSlot = computeAuthTimeSlot();
+    const requestDescriptor =
+      body === undefined
+        ? { method, path, query: null }
+        : { method, path, query: null, body };
+    const signature = await signAuthProof(
+      material.mlDsaSignPrivateKey,
+      material.keyId,
+      { timeSlot, nonce },
+      requestDescriptor,
+    );
+    const proof = authHeadersToRecord({
+      keyId: material.keyId,
+      publicKey: formatAuthPublicKeyWire(material.senderPublicKey),
+      timeSlot,
+      nonce,
+      signature,
+    });
+
+    const response = await fetch(`${API_BASE_URL}${path}`, {
+      method,
+      headers: {
+        [AUTH_HEADER_KEY_ID]: proof[AUTH_HEADER_KEY_ID]!,
+        [AUTH_HEADER_PUBLIC_KEY]: proof[AUTH_HEADER_PUBLIC_KEY]!,
+        [AUTH_HEADER_TIME_SLOT]: proof[AUTH_HEADER_TIME_SLOT]!,
+        [AUTH_HEADER_NONCE]: proof[AUTH_HEADER_NONCE]!,
+        [AUTH_HEADER_SIGNATURE]: proof[AUTH_HEADER_SIGNATURE]!,
+        ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+      },
+      body: body !== undefined ? JSON.stringify(body) : undefined,
+    });
+
+    return {
+      status: response.status,
+      body: await response.text(),
+    };
+  };
+
+  let result = await sendSignedRequest();
+  // The fixture shares the per-keyId nonce slot with any live UI session for
+  // the same key: a UI request between minting and sending rotates the entry
+  // and the server rejects the proof. Re-mint and retry once. Nonce failures
+  // are the only 401s retried — signature/keyId failures are real bugs.
+  if (result.status === 401 && /nonce/i.test(result.body)) {
+    result = await sendSignedRequest();
+  }
+  return result;
+}
+
+/**
+ * Real self-addressed v10 message payload (core + key manifest + signature),
+ * built with the production encryption path — would be accepted if the actor
+ * were registered.
+ */
+export async function buildMinimalCreateMessageBody(
+  material: TestKeyMaterial,
+): Promise<Record<string, unknown>> {
+  const payloadJson = await encryptWithManifest(
+    'e2e test message',
+    [],
+    {
+      keyId: material.keyId,
+      mlDsaPublicKey: material.senderPublicKey,
+      mlKemPublicKey: material.senderMlKemPublicKey,
+    },
+    material.mlDsaSignPrivateKey,
   );
-  const proof = authHeadersToRecord({
-    keyId: material.keyId,
-    publicKey: material.publicKey,
-    timeSlot,
-    nonce,
-    signature,
-  });
-
-  const response = await fetch(`${API_BASE_URL}${path}`, {
-    method,
-    headers: {
-      [AUTH_HEADER_KEY_ID]: proof[AUTH_HEADER_KEY_ID]!,
-      [AUTH_HEADER_PUBLIC_KEY]: formatAuthPublicKeyWire(material.publicKey),
-      [AUTH_HEADER_TIME_SLOT]: proof[AUTH_HEADER_TIME_SLOT]!,
-      [AUTH_HEADER_NONCE]: proof[AUTH_HEADER_NONCE]!,
-      [AUTH_HEADER_SIGNATURE]: proof[AUTH_HEADER_SIGNATURE]!,
-      ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
-    },
-    body: body !== undefined ? JSON.stringify(body) : undefined,
-  });
-
-  return {
-    status: response.status,
-    body: await response.text(),
-  };
+  return JSON.parse(payloadJson) as Record<string, unknown>;
 }
 
-/** Schema-valid create-message body (would succeed if the actor were registered). */
-export function buildMinimalCreateMessageBody(
-  keyId: string,
-  material?: TestKeyMaterial,
-): Record<string, unknown> {
-  const senderPublicJwk = material
-    ? senderPublicJwkFromMaterial(material)
-    : {
-        kty: 'EC',
-        crv: 'P-256',
-        x: 'x',
-        y: 'y',
-      };
-
-  return {
-    version: 9,
-    wrap: MANIFEST_WRAP,
-    senderPublicJwk,
-    ephemeralPublicKey: senderPublicJwk,
-    encryptedContent: {
-      iv: 'AAAAAAAAAAAA',
-      ciphertext: 'ciphertext',
-    },
-    senderSignature: PLACEHOLDER_ES256_SIGNATURE,
-    keyManifest: {
-      [keyId]: keyManifestShardForKey(keyId),
-    },
-  };
-}
-
-/** Schema-valid comment body (message-bound ciphertext; blocked when actor is unregistered). */
-export function buildMinimalCommentBody(
+/**
+ * Schema-valid, ML-DSA-signed v10 comment payload. The DEK is random (the
+ * ciphertext is opaque to the API); the signature is real, so the request
+ * passes signature verification for a registered actor.
+ */
+export async function buildMinimalCommentBody(
   material: TestKeyMaterial,
   messageId = E2E_PLACEHOLDER_MESSAGE_ID,
-): Record<string, unknown> {
-  return {
-    version: COMMENT_VERSION,
-    wrap: COMMENT_WRAP,
+): Promise<Record<string, unknown>> {
+  const { rawDek } = await generateManifestDek();
+  const hkdfSalt = generateCommentHkdfSalt();
+  const commentKey = await deriveCommentKeyFromDek(rawDek, hkdfSalt);
+  const encryptedContent = await encryptCommentBody(
+    commentKey,
+    'e2e test comment',
+  );
+  const signableBody = buildCommentSignableBody({
     messageId,
-    senderPublicJwk: senderPublicJwkFromMaterial(material),
-    salt: 'AAAAAAAAAAAA',
-    encryptedContent: {
-      iv: 'AAAAAAAAAAAA',
-      ciphertext: 'comment-ciphertext',
-    },
-    senderSignature: PLACEHOLDER_ES256_SIGNATURE,
-  };
+    senderPublicKey: material.senderPublicKey,
+    hkdfSalt,
+    encryptedContent,
+  });
+  return JSON.parse(
+    signCommentPayload(signableBody, material.mlDsaSignPrivateKey),
+  ) as Record<string, unknown>;
 }
 
-/** Schema-valid share body (key manifest with DEK shard; blocked when actor is unregistered). */
-export function buildMinimalShareBody(
+/**
+ * Schema-valid, ML-DSA-signed v10 share body with a real self-shard
+ * encapsulation. The shard's `encryptedDek` is random filler — the API treats
+ * key-manifest material as opaque ciphertext.
+ */
+export async function buildMinimalShareBody(
   material: TestKeyMaterial,
   options?: {
     parentMessageId?: string;
-    recipientKeyId?: string;
+    recipient?: { keyId: string; mlKemPublicKey: Uint8Array };
   },
-): Record<string, unknown> {
+): Promise<Record<string, unknown>> {
   const parentMessageId =
     options?.parentMessageId ?? E2E_PLACEHOLDER_MESSAGE_ID;
-  const recipientKeyId = options?.recipientKeyId ?? material.keyId;
-  const sharerPublicJwk = senderPublicJwkFromMaterial(material);
-
+  const recipient = options?.recipient ?? {
+    keyId: material.keyId,
+    mlKemPublicKey: material.senderMlKemPublicKey,
+  };
+  const shareBody = {
+    version: MANIFEST_SHARE_VERSION,
+    wrap: MANIFEST_SHARE_WRAP,
+    parentMessageId,
+    sharerMlDsaPublicKey: mlDsaPublicKeyToBase64(material.senderPublicKey),
+  };
+  const sharerSignature = signManifestShareBody(
+    material.mlDsaSignPrivateKey,
+    shareBody,
+  );
+  const { kemCiphertext } = kemEncapsulate(recipient.mlKemPublicKey);
   return {
-    share: {
-      version: MANIFEST_SHARE_VERSION,
-      wrap: MANIFEST_SHARE_WRAP,
-      parentMessageId,
-      sharerPublicJwk,
-      ephemeralPublicKey: sharerPublicJwk,
-      sharerSignature: PLACEHOLDER_ES256_SIGNATURE,
-    },
+    share: { ...shareBody, sharerSignature },
     keyManifest: {
-      [recipientKeyId]: keyManifestShardForKey(recipientKeyId),
+      [recipient.keyId]: {
+        keyId: recipient.keyId,
+        kemCiphertext: bytesToBase64(kemCiphertext),
+        iv: randomBase64(12),
+        salt: randomBase64(16),
+        encryptedDek: randomBase64(32),
+      },
     },
   };
 }

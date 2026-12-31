@@ -5,9 +5,9 @@ import {
 } from '../fixtures/e2eDbSeed.ts';
 import { loginWithPrivateKeyAtPath } from '../fixtures/loginWithPrivateKey.ts';
 import {
-  isRegisteredEphemeralUserSeeded,
-  loadRegisteredEphemeralUser,
-} from '../fixtures/registeredEphemeralUser.ts';
+  isRegisteredIdentitySeeded,
+  loadRegisteredIdentity,
+} from '../fixtures/registeredIdentity.ts';
 import { expect, test } from '../fixtures/test.ts';
 
 test.describe('USERS-5 — Registered user messaging', () => {
@@ -19,10 +19,10 @@ test.describe('USERS-5 — Registered user messaging', () => {
       );
     }
 
-    if (!(await isRegisteredEphemeralUserSeeded())) {
+    if (!(await isRegisteredIdentitySeeded())) {
       test.skip(
         true,
-        'Registered ephemeral user missing — run USERS-3 and USERS-4 first',
+        'Registered identity missing — run USERS-11 and USERS-12 first',
       );
     }
   });
@@ -35,16 +35,16 @@ test.describe('USERS-5 — Registered user messaging', () => {
     const messageText = 'e2e registered user message';
     const commentText = 'e2e registered user comment';
 
-    const registeredEphemeral = await loadRegisteredEphemeralUser();
-    if (!registeredEphemeral) {
+    const registeredIdentity = await loadRegisteredIdentity();
+    if (!registeredIdentity) {
       test.skip(
         true,
-        'Registered ephemeral key file missing — run USERS-3 first',
+        'Registered identity key file missing — run USERS-11 first',
       );
       return;
     }
 
-    await loginWithPrivateKeyAtPath(page, registeredEphemeral.filePath);
+    await loginWithPrivateKeyAtPath(page, registeredIdentity.filePath);
 
     await expect(
       page.getByTestId('feed-no-friends-guide-loading'),
@@ -104,11 +104,11 @@ test.describe('USERS-5 — Registered user messaging', () => {
 
     await test.step('share message', async () => {
       const orphanKeyId = await getE2eOrphanFriendKeyId([
-        registeredEphemeral.keyId,
+        registeredIdentity.keyId,
       ]);
-      await ensureFriendship(registeredEphemeral.keyId, orphanKeyId);
+      await ensureFriendship(registeredIdentity.keyId, orphanKeyId);
 
-      await loginWithPrivateKeyAtPath(page, registeredEphemeral.filePath);
+      await loginWithPrivateKeyAtPath(page, registeredIdentity.filePath);
       await expect(
         page.getByTestId('feed-no-friends-guide-loading'),
       ).not.toBeVisible({ timeout: 15_000 });
@@ -124,7 +124,11 @@ test.describe('USERS-5 — Registered user messaging', () => {
         .getByRole('button', { name: 'Comments' })
         .click();
 
-      await reloadedMessageCard.getByRole('button', { name: 'Share' }).click();
+      // exact: the feed sort button's accessible name ("Sort by: Share")
+      // contains "Share" and trips strict mode otherwise.
+      await reloadedMessageCard
+        .getByRole('button', { name: 'Share', exact: true })
+        .click();
 
       const shareDialog = page.getByRole('dialog', { name: /Share/ });
       await expect(shareDialog).toBeVisible({ timeout: 15_000 });
