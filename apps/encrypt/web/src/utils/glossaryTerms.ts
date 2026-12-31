@@ -1,4 +1,5 @@
 export const GLOSSARY_TERM_IDS = [
+  'post-quantum',
   'symmetric-key',
   'aes-256',
   'aes-gcm',
@@ -8,14 +9,14 @@ export const GLOSSARY_TERM_IDS = [
   'asymmetric-key',
   'private-key',
   'public-key',
-  'ecdh',
-  'ecdhe',
-  'p-256',
+  'ml-dsa',
+  'key-id',
+  'binding-credential',
+  'ml-kem',
   'key-manifest',
   'iv-nonce',
   'hkdf',
   'signing',
-  'ecdsa',
 ] as const;
 
 export type GlossaryTermId = (typeof GLOSSARY_TERM_IDS)[number];
@@ -30,6 +31,15 @@ export type GlossaryTerm = {
 };
 
 export const GLOSSARY_TERMS: GlossaryTerm[] = [
+  {
+    id: 'post-quantum',
+    title: 'Post-quantum cryptography',
+    summary:
+      'A future quantum computer running Shor’s algorithm could derive private keys from public keys, decrypt stored traffic (“harvest now, decrypt later”), and forge signatures. Lattice-based schemes standardized by NIST (FIPS 203 and FIPS 204) are the replacements.',
+    inAppPurpose:
+      'This app is post-quantum-only: every identity uses an ML-DSA-65 signing key and an ML-KEM-768 key-agreement key, with no elliptic-curve fallback. Symmetric cryptography (AES-256-GCM, HKDF-SHA-256, SHA-256) is already quantum-resistant and unchanged.',
+    seeAlso: ['ml-kem', 'ml-dsa', 'aes-256'],
+  },
   {
     id: 'symmetric-key',
     title: 'Symmetric key',
@@ -78,9 +88,9 @@ export const GLOSSARY_TERMS: GlossaryTerm[] = [
     title: 'Salt',
     parentId: 'symmetric-key',
     summary:
-      'Extra input for key derivation (for example in HKDF) so the same underlying secret does not always yield the same derived key. In the manifest flow, each recipient gets a random salt stored in the key manifest so they can re-derive the same KEK from the ECDH shared secret.',
+      'Extra input for key derivation (for example in HKDF) so the same underlying secret does not always yield the same derived key. In the manifest flow, each recipient gets a random salt stored in the key manifest so they can re-derive the same KEK from the ML-KEM shared secret.',
     inAppPurpose:
-      'Each manifest shard stores a random 32-byte salt so the recipient can re-derive the same KEK from the ECDH shared secret. Comments carry their own salt so the comment AES key is distinct from the raw message DEK.',
+      'Each manifest shard stores a random 32-byte salt so the recipient can re-derive the same KEK from the ML-KEM shared secret. Comments carry their own salt so the comment AES key is distinct from the raw message DEK.',
     seeAlso: ['hkdf', 'kek', 'key-manifest', 'iv-nonce'],
   },
   {
@@ -89,8 +99,8 @@ export const GLOSSARY_TERMS: GlossaryTerm[] = [
     summary:
       'A mathematically related key pair: one part is kept private, the other can be distributed publicly. Typical uses include key agreement (deriving shared secrets) and digital signatures (proving who created or approved data).',
     inAppPurpose:
-      'Your long-term key pair is your identity on the feed: the public key appears in payloads and manifest shards; the private key stays local and is required to decrypt your shards and sign posts and comments.',
-    seeAlso: ['private-key', 'public-key', 'ecdh', 'signing'],
+      'Each user has two long-term key pairs: an ML-DSA-65 key that is the identity (its thumbprint is the `keyId`) and an ML-KEM-768 key for key agreement. The public material is exchanged out-of-band; the private keys stay local and are required to decrypt your shards and to sign posts, shares, and comments.',
+    seeAlso: ['private-key', 'public-key', 'ml-kem', 'signing'],
   },
   {
     id: 'private-key',
@@ -99,8 +109,8 @@ export const GLOSSARY_TERMS: GlossaryTerm[] = [
     summary:
       'The secret half of an asymmetric key pair. It must be stored and handled confidentially; possession of the private key is what grants the ability to decrypt wrapped material or produce valid signatures.',
     inAppPurpose:
-      'Stored only on your device. You select it when decrypting; it unwraps your manifest shard (recipient private x sender ephemeral public), signs outgoing posts and comments, and opens share deliveries.',
-    seeAlso: ['ecdh', 'ecdhe', 'public-key'],
+      'Stored only on your device in a single key file. Your ML-KEM secret key decapsulates every shard addressed to you and unwraps the DEK; your ML-DSA secret key signs posts, shares, comments, and API requests.',
+    seeAlso: ['ml-kem', 'ml-dsa', 'public-key'],
   },
   {
     id: 'public-key',
@@ -109,47 +119,57 @@ export const GLOSSARY_TERMS: GlossaryTerm[] = [
     summary:
       'The non-secret half of an asymmetric key pair, safe to publish or distribute. Others use it to encrypt or agree keys for you, or to verify signatures that only your matching private key could have created.',
     inAppPurpose:
-      'Each recipient is identified by a thumbprint of their public JWK (`keyId`). Shards store the recipient public key. The feed core payload carries the sender’s public key for signature verification.',
-    seeAlso: ['ecdh', 'key-manifest'],
+      'A recipient is identified by the SHA-256 thumbprint of their ML-DSA public key (`keyId`). Shards no longer carry the recipient’s public key — the sender resolves the ML-KEM key out-of-band and encapsulates to it. The feed core payload carries the sender’s ML-DSA public key for signature verification.',
+    seeAlso: ['key-id', 'ml-kem', 'key-manifest'],
   },
   {
-    id: 'ecdh',
-    title: 'ECDH',
-    parentId: 'asymmetric-key',
+    id: 'ml-dsa',
+    title: 'ML-DSA',
+    parentId: 'public-key',
     summary:
-      'Elliptic Curve Diffie-Hellman: a key-agreement protocol where two parties each use their own key material and arrive at the same shared secret without transmitting that secret on the network.',
+      'ML-DSA (FIPS 204), the NIST-standardized post-quantum digital signature algorithm — the key pair used for signing. Signing mixes in fresh randomness by default (“hedged” mode), so there is no nonce-reuse or fault-attack surface of the kind ECDSA had.',
     inAppPurpose:
-      'Used for DEK wrapping: the sender’s ephemeral private key and each recipient’s public key (or the reverse on decrypt) produce the shared secret that HKDF turns into a KEK.',
-    seeAlso: ['ecdhe', 'private-key', 'public-key', 'hkdf', 'p-256'],
+      'Used for signing everything: the ML-DSA-65 secret key signs feed posts, shares, comments, and API requests, and the matching public key is the user’s identity key — it appears in every signed payload and its SHA-256 thumbprint is the `keyId`. Signatures are larger than ECDSA (up to ~3.3 KB) — the accepted cost of quantum resistance.',
+    seeAlso: ['signing', 'public-key', 'key-id', 'post-quantum'],
   },
   {
-    id: 'ecdhe',
-    title: 'ECDHE',
-    parentId: 'asymmetric-key',
+    id: 'key-id',
+    title: 'keyId',
+    parentId: 'public-key',
     summary:
-      'ECDH Ephemeral: the sender uses a one-time agreement key pair per message and discards the private key after wrapping.',
+      'A user’s stable address: the base64url SHA-256 thumbprint of their ML-DSA-65 public key (43 characters). It is used to identify recipients in key manifests, friendships, and invitations.',
     inAppPurpose:
-      'Unlike in TLS, it is not for forward secrecy - here ECDHE separates signing from agreement and ensures each recipient’s server-delivered shard opens only with that recipient’s long-term key.',
-    seeAlso: ['ecdh', 'key-manifest', 'hkdf'],
+      'Each key-manifest shard is keyed by the recipient `keyId`, so a client fetches exactly one shard per message. The sender address used in KEK derivation is recomputed from the signed core, never taken from unsigned shard material.',
+    seeAlso: ['public-key', 'key-manifest', 'binding-credential'],
   },
   {
-    id: 'p-256',
-    title: 'P-256 and other curves',
+    id: 'binding-credential',
+    title: 'Binding credential',
+    parentId: 'public-key',
+    summary:
+      'An ML-DSA-65 signature over `{ keyId, mlKemPublicKey }` that binds a user’s ML-KEM key to their ML-DSA identity. It is verified when key material is acquired (import or stored-record load), so a substituted KEM key is rejected before it is ever used for encapsulation.',
+    inAppPurpose:
+      'Carried with every public key material exchange alongside both public keys, which makes out-of-band key exchange self-authenticating without a trusted server.',
+    seeAlso: ['key-id', 'ml-kem', 'ml-dsa'],
+  },
+  {
+    id: 'ml-kem',
+    title: 'ML-KEM',
     parentId: 'asymmetric-key',
     summary:
-      'P-256 (also called secp256r1) is a standard NIST elliptic curve commonly used with ECDH and ECDSA. Other curves (for example P-384 or Curve25519) trade off size, performance, and ecosystem support; all parties must use the same curve and algorithms.',
+      'ML-KEM (FIPS 203), the NIST-standardized post-quantum Key Encapsulation Mechanism. Instead of two parties agreeing on a secret (as ECDH does), one party encapsulates to a public key and gets back a ciphertext plus a shared secret; only the matching secret key can decapsulate the ciphertext to the same secret.',
     inAppPurpose:
-      'All user keys, ephemeral agreement keys, and signatures in this app use P-256. Key generation, ECDH unwrap, and ES256 signing all assume this curve.',
-    seeAlso: ['ecdh', 'ecdsa'],
+      'For each recipient the sender runs `Encaps(recipientPublicKey)` — randomized, so every message gets fresh key-agreement material — and HKDF turns the 32-byte shared secret into a KEK that wraps the DEK. Encapsulation is one-way, so only the recipient’s secret key can open their shard; the sender holds no private key that pairs with the recipient’s public key.',
+    seeAlso: ['kek', 'hkdf', 'key-manifest', 'post-quantum'],
   },
   {
     id: 'key-manifest',
     title: 'Key manifest',
     summary:
-      'A structured bundle of per-recipient keying material—such as encrypted content keys, IVs, salts, and public keys—so each intended recipient can recover the keys needed to decrypt the payload. It is separate from the encrypted message body itself.',
+      'A structured bundle of per-recipient keying material—such as encrypted content keys, IVs, salts, and KEM ciphertexts—so each intended recipient can recover the keys needed to decrypt the payload. It is separate from the encrypted message body itself.',
     inAppPurpose:
-      'Split for storage: each recipient’s shard (`salt`, `iv`, `encryptedDek`, `publicKey`) is stored separately by `keyId`. It also helps to mimic future database structure.',
-    seeAlso: ['dek', 'kek', 'hkdf', 'iv-nonce', 'ecdhe'],
+      'Split for storage: each recipient’s shard (`kemCiphertext`, `salt`, `iv`, `encryptedDek`) is stored separately by `keyId` and delivered one shard per request. The recipient’s ML-KEM public key is not in the shard — it is resolved out-of-band via the binding credential.',
+    seeAlso: ['dek', 'kek', 'hkdf', 'iv-nonce', 'ml-kem', 'key-id'],
   },
   {
     id: 'iv-nonce',
@@ -164,8 +184,10 @@ export const GLOSSARY_TERMS: GlossaryTerm[] = [
     id: 'hkdf',
     title: 'HKDF',
     summary:
-      'HMAC-based Key Derivation Function: a standard way to expand input key material with optional salt and context info into one or more cryptographically strong keys. It is often used after ECDH because the raw shared secret is not ideal to use directly as an AES key.',
-    seeAlso: ['kek', 'salt', 'ecdhe', 'iv-nonce'],
+      'HMAC-based Key Derivation Function: a standard way to expand input key material with optional salt and context info into one or more cryptographically strong keys. The app uses it between the ML-KEM shared secret and the AES-GCM KEK, so derivation is domain-separated and bound to its context.',
+    inAppPurpose:
+      'The KEK derivation `info` binds the wrap scheme, derivation version, and sender/recipient `keyId`s, so the same underlying secret can never produce a key usable in another context.',
+    seeAlso: ['kek', 'salt', 'ml-kem', 'iv-nonce'],
   },
   {
     id: 'signing',
@@ -173,18 +195,8 @@ export const GLOSSARY_TERMS: GlossaryTerm[] = [
     summary:
       'Creating a digital signature over a message or structured data using a private key. Verifiers use the corresponding public key to check that the data was not altered and was signed by whoever holds that private key.',
     inAppPurpose:
-      'Before decrypting, the app verifies the sender’s signature on the manifest core payload (and on comment payloads).',
-    seeAlso: ['ecdsa', 'public-key', 'private-key'],
-  },
-  {
-    id: 'ecdsa',
-    title: 'ECDSA',
-    parentId: 'signing',
-    summary:
-      'Elliptic Curve Digital Signature Algorithm: produces compact signatures using elliptic-curve keys. A common profile is ECDSA on P-256 with SHA-256, referred to as ES256 in JSON Web Algorithms (JWA).',
-    inAppPurpose:
-      'Produces sender signature on feed posts and comments (ES256 over a canonical JSON body)',
-    seeAlso: ['signing', 'p-256'],
+      'Before decrypting, the app verifies the sender’s ML-DSA-65 signature on the core payload (and on share and comment payloads). The same scheme authenticates API requests.',
+    seeAlso: ['ml-dsa', 'public-key', 'private-key'],
   },
 ];
 
@@ -194,15 +206,20 @@ export function getGlossaryTerm(id: GlossaryTermId): GlossaryTerm | undefined {
   return termById.get(id);
 }
 
-/** Top-level sections in display order; children follow their parent. */
+/**
+ * Top-level sections in display order; each parent is immediately followed
+ * by its children in depth-first pre-order, to any nesting depth.
+ */
 export function glossaryTermsInDisplayOrder(): GlossaryTerm[] {
-  const roots = GLOSSARY_TERMS.filter((t) => !t.parentId);
   const ordered: GlossaryTerm[] = [];
-  for (const root of roots) {
-    ordered.push(root);
-    for (const child of GLOSSARY_TERMS.filter((t) => t.parentId === root.id)) {
-      ordered.push(child);
+  const visit = (term: GlossaryTerm) => {
+    ordered.push(term);
+    for (const child of GLOSSARY_TERMS.filter((t) => t.parentId === term.id)) {
+      visit(child);
     }
+  };
+  for (const root of GLOSSARY_TERMS.filter((t) => !t.parentId)) {
+    visit(root);
   }
   return ordered;
 }
