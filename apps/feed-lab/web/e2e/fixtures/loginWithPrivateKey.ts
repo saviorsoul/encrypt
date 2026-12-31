@@ -24,9 +24,9 @@ export async function loginWithPrivateKeyAtPath(
 }
 
 export async function loginWithPrivateKeyFile(page: Page) {
-  const ephemeralPrivateKey = await writeTestPrivateKeyFile();
-  await loginWithPrivateKeyAtPath(page, ephemeralPrivateKey.filePath);
-  return ephemeralPrivateKey;
+  const identityKey = await writeTestPrivateKeyFile();
+  await loginWithPrivateKeyAtPath(page, identityKey.filePath);
+  return identityKey;
 }
 
 export async function logoutFromFeedLab(page: Page): Promise<void> {

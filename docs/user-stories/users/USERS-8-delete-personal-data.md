@@ -17,7 +17,6 @@
 ## Related
 
 - API: `apps/api/src/tests/eraseAccountData.test.ts`
-- API: `apps/api/src/tests/clearAccount.test.ts`
 - API: `apps/api/src/tests/inactiveUserRegister.test.ts`
 - API: `apps/api/src/tests/registeredUserGate.test.ts`
 - Notice: Settings → Personal data → Personal data notice (`packages/ui/src/content/gdprDataContent.ts`)

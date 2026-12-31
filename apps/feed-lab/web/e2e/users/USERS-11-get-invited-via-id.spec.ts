@@ -8,7 +8,7 @@ import { loginWithPrivateKeyAtPath } from '../fixtures/loginWithPrivateKey.ts';
 import { loadTestKeyMaterialFromFile } from '../fixtures/testKeys.ts';
 import { expect, test } from '../fixtures/test.ts';
 
-test.describe('USERS-3 — Get invited via invitation ID', () => {
+test.describe('USERS-11 — Get invited via invitation ID', () => {
   test.beforeAll(async () => {
     if (!(await isE2eInviterSeeded())) {
       test.skip(
@@ -20,7 +20,7 @@ test.describe('USERS-3 — Get invited via invitation ID', () => {
 
   test('invitee accepts invitation ID and gains feed access', async ({
     browser,
-    ephemeralPrivateKey,
+    identityKey,
   }) => {
     const invitationToken =
       await test.step('inviter creates invitation', async () => {
@@ -37,9 +37,12 @@ test.describe('USERS-3 — Get invited via invitation ID', () => {
 
         await inviterPage.getByTestId('users-add-friend').click();
         await inviterPage.getByLabel('Username').fill('e2e invitee');
-        await inviterPage.getByTestId('add-friend-create-invitation').click();
+        await inviterPage
+          .getByRole('button', { name: 'Create invitation' })
+          .click();
+
         await expect(
-          inviterPage.getByTestId('add-friend-invitation-id'),
+          inviterPage.getByRole('textbox', { name: 'Invitation ID' }),
         ).toBeVisible({
           timeout: 15_000,
         });
@@ -56,15 +59,15 @@ test.describe('USERS-3 — Get invited via invitation ID', () => {
       const inviteePage = await inviteeContext.newPage();
 
       await inviteePage.goto(`/invite/${invitationToken}`);
-      await expect(inviteePage.getByText('Enter code')).toBeVisible({
-        timeout: 15_000,
-      });
+      await expect(
+        inviteePage.getByRole('heading', { name: 'Accept invite' }),
+      ).toBeVisible({ timeout: 15_000 });
 
       await inviteePage.getByTestId('invite-gdpr-consent').check();
 
       await acceptPrivateKeyViaFileChooser(
         inviteePage,
-        ephemeralPrivateKey.filePath,
+        identityKey.filePath,
         async () => {
           await inviteePage
             .getByTestId('invite-use-private-key-to-accept')
@@ -80,9 +83,6 @@ test.describe('USERS-3 — Get invited via invitation ID', () => {
       await inviteePage.waitForURL(/\/feed/);
 
       await expect(
-        inviteePage.getByTestId('feed-no-friends-guide-not-registered'),
-      ).not.toBeVisible({ timeout: 15_000 });
-      await expect(
         inviteePage.getByTestId('feed-create-message'),
       ).toBeEnabled();
 
@@ -97,7 +97,7 @@ test.describe('USERS-3 — Get invited via invitation ID', () => {
         material: inviterMaterial,
         method: 'DELETE',
         path: '/api/friendships',
-        body: { friendKeyId: ephemeralPrivateKey.keyId },
+        body: { friendKeyId: identityKey.keyId },
       });
       expect(unfriendResponse.status).toBe(204);
     });

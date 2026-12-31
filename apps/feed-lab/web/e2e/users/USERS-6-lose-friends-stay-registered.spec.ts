@@ -5,12 +5,12 @@ import {
   listFriendKeyIds,
 } from '../fixtures/e2eDbSeed.ts';
 import { authorizedApiRequest } from '../fixtures/apiAuth.ts';
-import { formatEcPublicKeyText } from '@encrypt/core/crypto/ecPublicKey';
 import { loginWithPrivateKeyAtPath } from '../fixtures/loginWithPrivateKey.ts';
+import { loadTestKeyMaterialFromFile } from '../fixtures/testKeys.ts';
 import {
-  isRegisteredEphemeralUserSeeded,
-  loadRegisteredEphemeralUser,
-} from '../fixtures/registeredEphemeralUser.ts';
+  isRegisteredIdentitySeeded,
+  loadRegisteredIdentity,
+} from '../fixtures/registeredIdentity.ts';
 import { expect, test } from '../fixtures/test.ts';
 
 test.describe('USERS-6 — Lose friends but stay registered', () => {
@@ -22,63 +22,61 @@ test.describe('USERS-6 — Lose friends but stay registered', () => {
       );
     }
 
-    if (!(await isRegisteredEphemeralUserSeeded())) {
+    if (!(await isRegisteredIdentitySeeded())) {
       test.skip(
         true,
-        'Registered ephemeral user missing — run USERS-3 through USERS-5 first',
+        'Registered identity missing — run USERS-11 and USERS-12 first',
       );
     }
   });
 
-  test('unfriend keeps user registered for public-key re-add', async ({
+  test('unfriend keeps user registered for key-ID re-add', async ({
     browser,
     page,
   }) => {
     test.setTimeout(120_000);
 
-    const registeredEphemeral = await loadRegisteredEphemeralUser();
-    if (!registeredEphemeral) {
+    const registeredIdentity = await loadRegisteredIdentity();
+    if (!registeredIdentity) {
       test.skip(
         true,
-        'Registered ephemeral key file missing — run USERS-3 first',
+        'Registered identity key file missing — run USERS-11 first',
       );
       return;
     }
 
-    await loginWithPrivateKeyAtPath(page, registeredEphemeral.filePath);
+    await loginWithPrivateKeyAtPath(page, registeredIdentity.filePath);
     await expect(
       page.getByTestId('feed-no-friends-guide-loading'),
     ).not.toBeVisible({ timeout: 15_000 });
 
     await test.step('unfriend every friend via API', async () => {
-      const friendKeyIds = await listFriendKeyIds(registeredEphemeral.keyId);
+      const material = await loadTestKeyMaterialFromFile(
+        registeredIdentity.filePath,
+      );
+      const friendKeyIds = await listFriendKeyIds(registeredIdentity.keyId);
       expect(friendKeyIds.length).toBeGreaterThan(0);
 
       for (const friendKeyId of friendKeyIds) {
         const response = await authorizedApiRequest({
-          material: registeredEphemeral.material,
+          material,
           method: 'DELETE',
           path: '/api/friendships',
           body: { friendKeyId },
         });
-        expect(response.status).toBe(204);
+        expect(response.status, `DELETE /friendships: ${response.body}`).toBe(
+          204,
+        );
       }
-
-      expect(await listFriendKeyIds(registeredEphemeral.keyId)).toEqual([]);
-      expect(await isUserRegistered(registeredEphemeral.keyId)).toBe(true);
     });
 
-    await test.step('registered user with zero friends can still open feed', async () => {
-      await loginWithPrivateKeyAtPath(page, registeredEphemeral.filePath);
+    await test.step('registered user with zero friends keeps feed access', async () => {
+      await loginWithPrivateKeyAtPath(page, registeredIdentity.filePath);
       await expect(
         page.getByTestId('feed-no-friends-guide-loading'),
       ).not.toBeVisible({ timeout: 15_000 });
-      await expect(
-        page.getByTestId('feed-no-friends-guide-not-registered'),
-      ).not.toBeVisible();
-      await expect(page.getByTestId('feed-create-message')).toBeEnabled({
-        timeout: 15_000,
-      });
+      await expect(page.getByTestId('feed-create-message')).toBeEnabled();
+      expect(await isUserRegistered(registeredIdentity.keyId)).toBe(true);
 
       await page.getByTestId('nav-open-users').click();
       await expect(page.getByText(/Your friends \(0\)/)).toBeVisible({
@@ -87,7 +85,7 @@ test.describe('USERS-6 — Lose friends but stay registered', () => {
       await page.getByRole('button', { name: 'Close users' }).click();
     });
 
-    await test.step('inviter re-adds ephemeral by public key', async () => {
+    await test.step('inviter re-adds registered identity by key ID', async () => {
       const inviterPage = await browser.newPage();
       await loginWithPrivateKeyAtPath(
         inviterPage,
@@ -100,12 +98,14 @@ test.describe('USERS-6 — Lose friends but stay registered', () => {
       });
 
       await inviterPage.getByTestId('users-add-friend').click();
-      await inviterPage.getByTestId('add-friend-public-key-tab').click();
-      await inviterPage.getByLabel('Name').fill('e2e re-added invitee');
+      await inviterPage.getByRole('tab', { name: 'Key ID' }).click();
       await inviterPage
-        .getByLabel('Public key')
-        .fill(formatEcPublicKeyText(registeredEphemeral.material.publicKey));
-      await inviterPage.getByTestId('add-friend-send-request').click();
+        .getByLabel('Name', { exact: true })
+        .fill('e2e re-added invitee');
+      await inviterPage
+        .getByLabel('Key ID', { exact: true })
+        .fill(registeredIdentity.keyId);
+      await inviterPage.getByRole('button', { name: 'Send request' }).click();
 
       await expect(inviterPage.getByText('Friend request sent.')).toBeVisible({
         timeout: 15_000,
@@ -113,19 +113,23 @@ test.describe('USERS-6 — Lose friends but stay registered', () => {
       await inviterPage.close();
     });
 
-    await test.step('ephemeral accepts and regains messaging access', async () => {
-      await loginWithPrivateKeyAtPath(page, registeredEphemeral.filePath);
+    await test.step('registered identity accepts and regains messaging access', async () => {
       await page.getByTestId('nav-open-users').click();
+      // The drawer keeps UsersPage mounted once opened and ensureUsersLoaded()
+      // serves the cache, so the request sent while the page sat on the feed
+      // is only picked up by a forced refresh.
       await page.getByRole('button', { name: 'Refresh users' }).click();
       await expect(page.getByText('Incoming requests')).toBeVisible({
         timeout: 15_000,
       });
-
       await page.getByTestId('users-accept-friend-request').click();
       await expect(
         page.getByRole('heading', { name: 'Accept friend request' }),
       ).toBeVisible();
-      await page.getByLabel('Name').fill('e2e seeded inviter');
+      await page.getByLabel('Name', { exact: true }).fill('e2e seeded inviter');
+      await expect(
+        page.getByTestId('accept-friend-request-submit'),
+      ).toBeEnabled();
       await page.getByTestId('accept-friend-request-submit').click();
 
       await expect(
@@ -139,9 +143,7 @@ test.describe('USERS-6 — Lose friends but stay registered', () => {
       await expect(
         page.getByTestId('feed-no-friends-guide-loading'),
       ).not.toBeVisible({ timeout: 15_000 });
-      await expect(page.getByTestId('feed-create-message')).toBeEnabled({
-        timeout: 15_000,
-      });
+      await expect(page.getByTestId('feed-create-message')).toBeEnabled();
     });
   });
 });

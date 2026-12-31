@@ -11,5 +11,5 @@
 
 ## Related
 
-- E2E: `apps/feed-lab/e2e/users/USERS-7-multiple-keys-on-one-device.spec.ts`
+- E2E: `apps/feed-lab/web/e2e/users/USERS-7-multiple-keys-on-one-device.spec.ts`
 - API: `apps/api/src/tests/registeredUserGate.test.ts`

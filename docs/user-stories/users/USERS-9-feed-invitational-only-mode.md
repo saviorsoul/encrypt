@@ -1,5 +1,7 @@
 # USERS-9 — Feed invitational-only deployment mode
 
+- **Status:** Deprecated (v10 post-quantum migration) — frozen as accepted. Superseded by [USERS-13](USERS-13-feed-deployment-modes.md): open-mode `registerIfAbsent` auto-registration is removed; registration is client-driven key upload (`POST /api/account/keys`, [ADR 0028](../../adr/0028-registration-via-key-upload.md)). Mode semantics are unchanged; the linked API tests reflect current behavior.
+
 **As** an operator deploying the Feed API  
 **I want** to choose whether new keys must join via invitation  
 **So that** each deployment can require invitations or allow open registration.

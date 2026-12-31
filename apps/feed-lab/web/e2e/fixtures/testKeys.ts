@@ -1,13 +1,19 @@
 import { mkdtemp, readFile, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { jwkWithoutKeyOps } from '@encrypt/core/crypto/ecdhKeys';
-import { slimEcPrivateJwk } from '@encrypt/core/crypto/jwkThumbprint';
-import { importUploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
+import { generateMlDsa65KeyPair } from '@encrypt/core/crypto/pq/pqMlDsa';
+import { generateMlKem768KeyPair } from '@encrypt/core/crypto/pq/pqMlKem';
+import {
+  createPrivateKeyEnvelope,
+  parsePrivateKeyEnvelopeText,
+  privateKeyEnvelopeToText,
+} from '@encrypt/core/crypto/pq/pqKeyEnvelope';
+import {
+  importUploadedPrivateKeyMaterial,
+  type UploadedPrivateKeyMaterial,
+} from '@encrypt/core/crypto/privateKeyMaterial';
 
-export type TestKeyMaterial = Awaited<
-  ReturnType<typeof importUploadedPrivateKeyMaterial>
->;
+export type TestKeyMaterial = UploadedPrivateKeyMaterial;
 
 export type TestPrivateKeyFile = {
   filePath: string;
@@ -15,41 +21,32 @@ export type TestPrivateKeyFile = {
   material: TestKeyMaterial;
 };
 
-export async function generateTestKeyMaterial() {
-  const keyPair = await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    true,
-    ['sign', 'verify'],
-  );
-  const privateJwk = slimEcPrivateJwk(
-    (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-  );
-  return importUploadedPrivateKeyMaterial(privateJwk);
+function generateTestKeyEnvelope() {
+  const mlDsa = generateMlDsa65KeyPair();
+  const mlKem = generateMlKem768KeyPair();
+  return createPrivateKeyEnvelope({
+    mlDsaPrivateKey: mlDsa.mlDsaPrivateKey,
+    mlKemPrivateKey: mlKem.mlKemPrivateKey,
+  });
 }
 
-export async function loadTestKeyMaterialFromFile(filePath: string) {
+export async function generateTestKeyMaterial(): Promise<TestKeyMaterial> {
+  return importUploadedPrivateKeyMaterial(generateTestKeyEnvelope());
+}
+
+export async function loadTestKeyMaterialFromFile(
+  filePath: string,
+): Promise<TestKeyMaterial> {
   const raw = await readFile(filePath, 'utf8');
-  const privateJwk = slimEcPrivateJwk(JSON.parse(raw) as JsonWebKey);
-  return importUploadedPrivateKeyMaterial(privateJwk);
+  return importUploadedPrivateKeyMaterial(parsePrivateKeyEnvelopeText(raw));
 }
 
 export async function writePrivateKeyFileAt(
   filePath: string,
 ): Promise<TestPrivateKeyFile> {
-  const keyPair = await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    true,
-    ['sign', 'verify'],
-  );
-  const privateJwk = slimEcPrivateJwk(
-    (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-  );
-  const material = await importUploadedPrivateKeyMaterial(privateJwk);
-  await writeFile(
-    filePath,
-    `${JSON.stringify(jwkWithoutKeyOps(privateJwk), null, 2)}\n`,
-    'utf8',
-  );
+  const envelope = generateTestKeyEnvelope();
+  const material = importUploadedPrivateKeyMaterial(envelope);
+  await writeFile(filePath, `${privateKeyEnvelopeToText(envelope)}\n`, 'utf8');
   return { filePath, keyId: material.keyId, material };
 }
 
