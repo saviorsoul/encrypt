@@ -134,8 +134,3 @@ export function getFeedLabBridgeConfig(): FeedLabBridgeConfig {
 export function resetFeedLabBridgeConfigForTests(): void {
   cachedConfig = null;
 }
-
-/** @deprecated Use getFeedLabBridgeConfig().hostname */
-export function getFeedLabProductionHostname(): string {
-  return getFeedLabBridgeConfig().hostname;
-}
