@@ -1,16 +1,26 @@
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import type { Prisma } from '@prisma/client';
 import '../src/loadEnv.js';
-import { jwkWithoutKeyOps } from '@encrypt/core/crypto/ecdhKeys';
-import { importUploadedPrivateKeyMaterial } from '@encrypt/core/crypto/privateKeyMaterial';
 import {
-  ecPublicJwkThumbprintSha256,
-  slimEcPrivateJwk,
-  slimEcPublicJwk,
-} from '@encrypt/core/crypto/jwkThumbprint';
-import { parsePublicKey } from '../src/schemas/parsePublicKey.js';
+  generateMlDsa65KeyPair,
+  mlDsaPublicKeyToBase64,
+} from '@encrypt/core/crypto/pq/pqMlDsa';
+import {
+  generateMlKem768KeyPair,
+  mlKemPublicKeyToBase64,
+} from '@encrypt/core/crypto/pq/pqMlKem';
+import { mlDsaPublicKeyKeyId } from '@encrypt/core/crypto/pq/pqIdentity';
+import {
+  createPrivateKeyEnvelope,
+  privateKeyEnvelopeToText,
+  tryParsePrivateKeyEnvelopeText,
+} from '@encrypt/core/crypto/pq/pqKeyEnvelope';
+import { createSignedBindingCredential } from '@encrypt/core/crypto/pq/pqBindingCredential';
+import {
+  importUploadedPrivateKeyMaterial,
+  type UploadedPrivateKeyMaterial,
+} from '@encrypt/core/crypto/privateKeyMaterial';
 import { prisma } from '../src/lib/prisma.js';
 
 const DEFAULT_SEED_COUNT = 2000;
@@ -19,8 +29,14 @@ const KEYS_DIR = path.resolve(
   path.dirname(fileURLToPath(import.meta.url)),
   '../keys',
 );
-const GENERATE_BATCH_SIZE = 50;
 const INSERT_BATCH_SIZE = 500;
+
+type MockUserRecord = {
+  keyId: string;
+  mlDsaPublicKey: string;
+  mlKemPublicKey: string;
+  bindingCredential: string;
+};
 
 function seedCount(): number {
   const raw = process.env.SEED_USER_COUNT;
@@ -34,101 +50,90 @@ function seedCount(): number {
   return parsed;
 }
 
-async function generateMockUser(): Promise<{
-  keyId: string;
-  publicKey: Prisma.InputJsonValue;
-}> {
-  const keyPair = await crypto.subtle.generateKey(
-    { name: 'ECDSA', namedCurve: 'P-256' },
-    true,
-    ['sign', 'verify'],
-  );
-  const publicJwk = slimEcPublicJwk(
-    await crypto.subtle.exportKey('jwk', keyPair.publicKey),
-  );
-  const keyId = await ecPublicJwkThumbprintSha256(publicJwk);
-  return { keyId, publicKey: parsePublicKey(publicJwk) };
+function generateMockUserRecord(): MockUserRecord {
+  const mlDsa = generateMlDsa65KeyPair();
+  const mlKem = generateMlKem768KeyPair();
+  const keyId = mlDsaPublicKeyKeyId(mlDsa.mlDsaPublicKey);
+  const mlKemPublicKey = mlKemPublicKeyToBase64(mlKem.mlKemPublicKey);
+  return {
+    keyId,
+    mlDsaPublicKey: mlDsaPublicKeyToBase64(mlDsa.mlDsaPublicKey),
+    mlKemPublicKey,
+    bindingCredential: createSignedBindingCredential(
+      { keyId, mlKemPublicKey },
+      mlDsa.mlDsaPrivateKey,
+    ),
+  };
 }
 
-async function readDevPrivateJwk(): Promise<JsonWebKey | null> {
-  const keyPath = path.join(KEYS_DIR, SEED_DEV_KEY_FILENAME);
-  try {
-    const raw = await readFile(keyPath, 'utf8');
-    return slimEcPrivateJwk(JSON.parse(raw) as JsonWebKey);
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-      return null;
-    }
-    throw error;
-  }
+function generateMockUsers(count: number): MockUserRecord[] {
+  return Array.from({ length: count }, () => generateMockUserRecord());
 }
 
-async function seedDevUser(): Promise<void> {
+async function loadOrGenerateDevMaterial(): Promise<UploadedPrivateKeyMaterial> {
   await mkdir(KEYS_DIR, { recursive: true });
   const keyPath = path.join(KEYS_DIR, SEED_DEV_KEY_FILENAME);
 
-  let privateJwk = await readDevPrivateJwk();
-  if (privateJwk) {
-    console.log(`Reusing dev user private key at ${keyPath}`);
-  } else {
-    const keyPair = await crypto.subtle.generateKey(
-      { name: 'ECDSA', namedCurve: 'P-256' },
-      true,
-      ['sign', 'verify'],
+  try {
+    const raw = await readFile(keyPath, 'utf8');
+    const parsed = tryParsePrivateKeyEnvelopeText(raw);
+    if (parsed.ok) {
+      console.log(`Reusing dev user private key at ${keyPath}`);
+      return importUploadedPrivateKeyMaterial(parsed.envelope);
+    }
+    console.log(
+      `Regenerating dev user private key at ${keyPath} (${parsed.error})`,
     );
-    privateJwk = slimEcPrivateJwk(
-      (await crypto.subtle.exportKey('jwk', keyPair.privateKey)) as JsonWebKey,
-    );
-    await writeFile(
-      keyPath,
-      `${JSON.stringify(jwkWithoutKeyOps(privateJwk), null, 2)}\n`,
-      'utf8',
-    );
-    console.log(`Wrote dev user private key to ${keyPath}`);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') {
+      throw error;
+    }
   }
 
-  const material = await importUploadedPrivateKeyMaterial(privateJwk);
-  await prisma.user.upsert({
-    where: { keyId: material.keyId },
-    create: {
-      keyId: material.keyId,
-      publicKey: parsePublicKey(slimEcPublicJwk(privateJwk)),
-    },
-    update: {
-      publicKey: parsePublicKey(slimEcPublicJwk(privateJwk)),
-    },
+  const mlDsa = generateMlDsa65KeyPair();
+  const mlKem = generateMlKem768KeyPair();
+  const envelope = createPrivateKeyEnvelope({
+    mlDsaPrivateKey: mlDsa.mlDsaPrivateKey,
+    mlKemPrivateKey: mlKem.mlKemPrivateKey,
   });
-  console.log(`Dev user ready (keyId: ${material.keyId})`);
+  await writeFile(keyPath, `${privateKeyEnvelopeToText(envelope)}\n`, 'utf8');
+  console.log(`Wrote dev user private key to ${keyPath}`);
+  return importUploadedPrivateKeyMaterial(envelope);
 }
 
-async function generateMockUsers(count: number) {
-  const users: Array<{ keyId: string; publicKey: Prisma.InputJsonValue }> = [];
-  for (let offset = 0; offset < count; offset += GENERATE_BATCH_SIZE) {
-    const batchSize = Math.min(GENERATE_BATCH_SIZE, count - offset);
-    const batch = await Promise.all(
-      Array.from({ length: batchSize }, () => generateMockUser()),
-    );
-    users.push(...batch);
-  }
-  return users;
+async function seedDevUser(): Promise<void> {
+  const material = await loadOrGenerateDevMaterial();
+  const mlKemPublicKey = mlKemPublicKeyToBase64(material.senderMlKemPublicKey);
+  const record = {
+    keyId: material.keyId,
+    mlDsaPublicKey: mlDsaPublicKeyToBase64(material.senderPublicKey),
+    mlKemPublicKey,
+    bindingCredential: createSignedBindingCredential(
+      { keyId: material.keyId, mlKemPublicKey },
+      material.mlDsaSignPrivateKey,
+    ),
+  };
+  await prisma.user.upsert({
+    where: { keyId: record.keyId },
+    create: { ...record, status: 'active' },
+    update: { ...record, status: 'active' },
+  });
+  console.log(`Dev user ready (keyId: ${record.keyId})`);
 }
 
 async function main(): Promise<void> {
   await seedDevUser();
 
   const total = seedCount();
-  console.log(`Seeding ${total} mock users with random EC P-256 keys...`);
+  console.log(`Seeding ${total} mock users with random v10 PQ keys...`);
 
-  const users = await generateMockUsers(total);
+  const users = generateMockUsers(total);
   let inserted = 0;
 
   for (let offset = 0; offset < users.length; offset += INSERT_BATCH_SIZE) {
     const batch = users.slice(offset, offset + INSERT_BATCH_SIZE);
     const result = await prisma.user.createMany({
-      data: batch.map((user) => ({
-        keyId: user.keyId,
-        publicKey: user.publicKey,
-      })),
+      data: batch.map((user) => ({ ...user, status: 'active' })),
       skipDuplicates: true,
     });
     inserted += result.count;
