@@ -20,8 +20,8 @@ function scrollToTerm(id: string) {
   el.scrollIntoView({ behavior: 'smooth', block: 'start' });
 }
 
-function GlossaryEntry({ term }: { term: GlossaryTerm }) {
-  const isChild = Boolean(term.parentId);
+function GlossaryEntry({ term, depth }: { term: GlossaryTerm; depth: number }) {
+  const isChild = depth > 0;
 
   return (
     <Paper
@@ -31,7 +31,7 @@ function GlossaryEntry({ term }: { term: GlossaryTerm }) {
       sx={{
         scrollMarginTop: 88,
         p: 2,
-        pl: isChild ? 4 : 2,
+        pl: 2 + depth * 2,
         border: 1,
         borderColor: 'divider',
         bgcolor: 'background.paper',
@@ -80,6 +80,19 @@ export function GlossaryPage() {
     return hash || null;
   }, [location.hash]);
 
+  // Display order is depth-first pre-order, so a parent's depth is always
+  // known before its children are visited.
+  const depthById = useMemo(() => {
+    const depths = new Map<string, number>();
+    for (const term of terms) {
+      depths.set(
+        term.id,
+        term.parentId ? (depths.get(term.parentId) ?? 0) + 1 : 0,
+      );
+    }
+    return depths;
+  }, [terms]);
+
   useEffect(() => {
     if (!activeId) return;
     scrollToTerm(activeId);
@@ -104,7 +117,7 @@ export function GlossaryPage() {
                 key={term.id}
                 component={RouterLink}
                 to={glossaryHref(term.id)}
-                sx={{ pl: term.parentId ? 3 : 1 }}
+                sx={{ pl: 1 + (depthById.get(term.id) ?? 0) * 2 }}
               >
                 <ListItemText primary={term.title} />
               </ListItemButton>
@@ -114,7 +127,11 @@ export function GlossaryPage() {
 
         <Stack spacing={2}>
           {terms.map((term) => (
-            <GlossaryEntry key={term.id} term={term} />
+            <GlossaryEntry
+              key={term.id}
+              term={term}
+              depth={depthById.get(term.id) ?? 0}
+            />
           ))}
         </Stack>
       </Stack>
